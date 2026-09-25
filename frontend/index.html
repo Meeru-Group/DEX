@@ -1,44 +1,297 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Numen DEX — Mainnet</title><meta name="theme-color" content="#080a12">
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07080d">
+<title>Numen DEX — Native NUMN</title>
 <style>
-:root{--bg:#080a12;--panel:#111522;--panel2:#0d101b;--line:#24293a;--text:#f5f7ff;--muted:#9299ad;--accent:#7c6cff;--accent2:#35c8ff;--good:#43df9a;--bad:#ff6f91}
-*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:radial-gradient(800px 500px at 50% -20%,#30266b55,transparent 60%),var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;min-height:100vh}
-body:before{content:"";position:fixed;inset:0;pointer-events:none;background:linear-gradient(#fff002 0 0) 0 0/1px 1px;opacity:.012}
-.nav{height:74px;display:flex;align-items:center;justify-content:space-between;max-width:1120px;margin:auto;padding:0 18px}.brand{font-weight:850;font-size:20px;display:flex;gap:10px;align-items:center}.logo{width:38px;height:38px;border-radius:13px;background:linear-gradient(135deg,#7767ff,#38cfff);display:grid;place-items:center;box-shadow:0 0 30px #7060ff44}.network{font-size:11px;color:#b9c0d4}.wallet button{border:1px solid var(--line);background:#f6f7fb;color:#080a12;border-radius:14px;padding:11px 16px;font-weight:800}
-main{max-width:1120px;margin:auto;padding:28px 16px 70px}.hero{text-align:center;padding:30px 0}.hero h1{font-size:clamp(42px,7vw,74px);letter-spacing:-.06em;margin:0;background:linear-gradient(100deg,#fff,#a9a0ff,#7fe5ff);color:transparent;background-clip:text}.hero p{color:var(--muted);max-width:650px;margin:16px auto}
-.tabs{display:flex;gap:6px;padding:5px;background:#10131f;border:1px solid var(--line);border-radius:16px;max-width:520px;margin:0 auto 22px}.navtab{flex:1;border:0;background:transparent;color:var(--muted);padding:12px;border-radius:12px;font-weight:750}.navtab.active{background:#20243a;color:#fff}
-.view{display:none}.view.active{display:block}.card{background:linear-gradient(145deg,#141928e8,#0d1019f2);border:1px solid var(--line);border-radius:25px;padding:20px;box-shadow:0 25px 80px #0007;max-width:720px;margin:0 auto 18px}.swapbox{padding:13px;background:#0a0d16;border:1px solid #202638;border-radius:20px;margin:8px 0}.label{color:var(--muted);font-size:12px;margin-bottom:7px}.amountrow{display:flex;align-items:center;gap:10px}.amount{width:100%;background:transparent;border:0;outline:0;color:#fff;font-size:32px;font-weight:700}.tokenpill{background:#1c2030;border:1px solid #30364b;padding:11px 14px;border-radius:14px;font-weight:800;white-space:nowrap}.arrow{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;margin:-3px auto;background:#191e30;border:1px solid #30364b;font-size:20px}.input{width:100%;background:#0a0d16;color:#fff;border:1px solid #292f43;border-radius:15px;padding:14px;outline:none}.primary{width:100%;border:0;border-radius:17px;padding:16px;background:linear-gradient(100deg,var(--accent),var(--accent2));color:#fff;font-weight:850;font-size:16px;margin-top:10px}.secondary{border:1px solid var(--line);background:#171b29;color:#fff;border-radius:14px;padding:12px 15px}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.metric{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--line);color:var(--muted)}.metric strong{color:#fff}.status{min-height:22px;margin-top:12px;font-size:13px;word-break:break-word}.status.error{color:var(--bad)}.status.ok{color:var(--good)}.notice{padding:13px;border:1px solid #35315b;background:#17142c;color:#bdc2d8;border-radius:15px;font-size:12px;line-height:1.5;margin-top:12px}.small{font-size:12px;color:var(--muted)}.mono{font-family:monospace}.hidden{display:none}.sectionhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.sectionhead h2{margin:0}.footer{text-align:center;color:#626a80;font-size:12px;margin-top:30px}
-@media(max-width:650px){.network{display:none}.grid{grid-template-columns:1fr}.card{border-radius:21px}.amount{font-size:27px}.hero{padding:18px 0 25px}}
-</style></head>
+:root{
+ --bg:#07080d;--panel:rgba(18,20,31,.82);--panel2:rgba(11,13,21,.94);
+ --line:rgba(255,255,255,.09);--text:#f7f8ff;--muted:#9297aa;
+ --accent:#8b7cff;--accent2:#5ee7ff;--good:#49e39b;--bad:#ff718d;
+ --shadow:0 30px 100px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+ margin:0;min-height:100vh;color:var(--text);
+ background:
+ radial-gradient(900px 520px at 50% -180px,rgba(120,91,255,.30),transparent 65%),
+ radial-gradient(700px 500px at 95% 35%,rgba(43,205,255,.12),transparent 65%),
+ var(--bg);
+ font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+}
+body:before{
+ content:"";position:fixed;inset:0;pointer-events:none;opacity:.035;
+ background-image:linear-gradient(rgba(255,255,255,.5) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.5) 1px,transparent 1px);
+ background-size:70px 70px;
+ mask-image:linear-gradient(to bottom,black,transparent 70%);
+}
+a{color:inherit}
+button,input{font:inherit}
+button{cursor:pointer}
+.nav{
+ height:76px;max-width:1180px;margin:auto;padding:0 18px;display:flex;
+ align-items:center;justify-content:space-between;position:relative;z-index:2;
+}
+.brand{display:flex;align-items:center;gap:11px;font-weight:900;letter-spacing:-.03em}
+.logo{
+ width:40px;height:40px;border-radius:14px;display:grid;place-items:center;
+ background:linear-gradient(135deg,#8b7cff,#52dfff);box-shadow:0 0 38px rgba(104,117,255,.38);
+ color:#fff;font-weight:1000;
+}
+.network{color:#aeb3c5;font-size:12px;margin-right:10px}
+.wallet button,.ghost{
+ border:1px solid var(--line);background:rgba(255,255,255,.07);color:#fff;
+ border-radius:15px;padding:11px 16px;font-weight:800;backdrop-filter:blur(18px);
+}
+.wallet button.connected{background:rgba(73,227,155,.12);border-color:rgba(73,227,155,.28)}
+main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-index:1}
+.hero{text-align:center;padding:30px 0 28px}
+.eyebrow{
+ display:inline-flex;gap:8px;align-items:center;padding:8px 12px;border:1px solid var(--line);
+ background:rgba(255,255,255,.045);border-radius:999px;color:#c8cbe0;font-size:12px;font-weight:750;
+}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--good);box-shadow:0 0 14px var(--good)}
+.hero h1{
+ margin:18px 0 12px;font-size:clamp(44px,8vw,82px);line-height:.95;letter-spacing:-.075em;
+ background:linear-gradient(100deg,#fff 10%,#c8c0ff 52%,#75e8ff 92%);
+ color:transparent;background-clip:text;-webkit-background-clip:text;
+}
+.hero p{max-width:650px;margin:0 auto;color:var(--muted);font-size:15px;line-height:1.65}
+.stats{
+ display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:760px;margin:26px auto 0;
+}
+.stat{padding:13px;border:1px solid var(--line);background:rgba(255,255,255,.035);border-radius:16px}
+.stat b{display:block;font-size:14px}.stat span{display:block;color:var(--muted);font-size:11px;margin-top:3px}
+.tabs{
+ max-width:620px;margin:10px auto 18px;padding:5px;display:flex;gap:4px;
+ background:rgba(255,255,255,.055);border:1px solid var(--line);border-radius:18px;backdrop-filter:blur(20px);
+}
+.navtab{flex:1;border:0;background:transparent;color:var(--muted);padding:13px;border-radius:13px;font-weight:850}
+.navtab.active{background:#fff;color:#0a0b11;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.view{display:none}.view.active{display:block}
+.layout{display:grid;grid-template-columns:minmax(0,720px) 300px;gap:18px;justify-content:center}
+.card{
+ background:linear-gradient(145deg,rgba(24,27,42,.92),rgba(11,13,21,.95));
+ border:1px solid var(--line);border-radius:28px;padding:18px;box-shadow:var(--shadow);
+ backdrop-filter:blur(24px);
+}
+.swap-card{padding:10px}
+.swapbox{
+ padding:16px;background:rgba(4,6,11,.70);border:1px solid rgba(255,255,255,.075);
+ border-radius:22px;transition:.2s;
+}
+.swapbox:focus-within{border-color:rgba(139,124,255,.5);box-shadow:0 0 0 4px rgba(139,124,255,.08)}
+.labelrow,.sectionhead,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.label{font-size:12px;color:var(--muted);font-weight:700}
+.balance{font-size:11px;color:#777d91}
+.amountrow{display:flex;align-items:center;gap:10px;margin-top:9px}
+.amount{
+ width:100%;min-width:0;background:transparent;border:0;outline:0;color:#fff;font-size:34px;
+ font-weight:800;letter-spacing:-.04em;
+}
+.amount::placeholder{color:#343848}
+.token-select{
+ display:flex;align-items:center;gap:8px;padding:9px 11px;border:1px solid rgba(255,255,255,.09);
+ background:rgba(255,255,255,.06);border-radius:14px;white-space:nowrap;font-weight:850;
+}
+.token-icon{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#8b7cff,#56e0ff);font-size:12px}
+.max{
+ border:0;background:rgba(139,124,255,.13);color:#bdb5ff;border-radius:9px;padding:4px 7px;font-size:10px;font-weight:900;
+}
+.modebar{display:flex;gap:6px;margin-bottom:8px}
+.mode-btn{flex:1;border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:12px;padding:10px;font-size:12px;font-weight:800}
+.mode-btn.active{background:rgba(139,124,255,.16);color:#fff;border-color:rgba(139,124,255,.35)}
+.swap-arrow{
+ width:42px;height:42px;border-radius:14px;display:grid;place-items:center;margin:-2px auto;
+ background:#181b2a;border:5px solid #11131d;color:#bdb7ff;font-size:18px;position:relative;z-index:2;
+}
+.address-input{
+ width:100%;margin-top:11px;padding:12px 13px;background:rgba(255,255,255,.035);
+ border:1px solid var(--line);border-radius:13px;color:#dfe2ef;outline:0;font-size:12px;
+}
+.quote{
+ margin-top:8px;padding:13px;border-radius:16px;background:rgba(255,255,255,.035);border:1px solid var(--line);
+}
+.quote-line{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;padding:4px 0}
+.quote-line strong{color:#fff}
+.primary{
+ width:100%;margin-top:10px;border:0;border-radius:17px;padding:16px;
+ background:linear-gradient(100deg,#8b7cff,#5cdfff);color:#fff;font-weight:900;font-size:15px;
+ box-shadow:0 14px 35px rgba(92,129,255,.20);
+}
+.primary:active{transform:translateY(1px)}
+.secondary{
+ border:1px solid var(--line);background:rgba(255,255,255,.055);color:#fff;border-radius:13px;padding:11px 14px;font-weight:800;
+}
+.settings{display:flex;align-items:center;justify-content:space-between;margin-top:12px;color:var(--muted);font-size:12px}
+.settings select{
+ background:#121522;color:#fff;border:1px solid var(--line);border-radius:10px;padding:6px 8px;outline:0;
+}
+.status{min-height:22px;margin-top:12px;font-size:12px;line-height:1.5;word-break:break-word}
+.status a{color:#a89eff}.status.error{color:var(--bad)}.status.ok{color:var(--good)}
+.notice{padding:12px;border:1px solid rgba(139,124,255,.18);background:rgba(139,124,255,.07);color:#aeb3c7;border-radius:15px;font-size:11px;line-height:1.55;margin-top:12px}
+.side h3{margin:0 0 12px;font-size:13px}.side-card{margin-bottom:12px}.side-line{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}.side-line:last-child{border-bottom:0}.side-line b{color:#fff;text-align:right}
+.input{
+ width:100%;background:rgba(4,6,11,.7);color:#fff;border:1px solid var(--line);border-radius:15px;padding:14px;outline:0;
+}
+.input:focus{border-color:rgba(139,124,255,.5)}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.metric{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--line);color:var(--muted);font-size:13px}.metric strong{color:#fff}.metric:last-child{border-bottom:0}
+.hidden{display:none!important}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.pool-hero{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.pool-stat{padding:15px;border:1px solid var(--line);border-radius:17px;background:rgba(255,255,255,.035)}.pool-stat span{display:block;color:var(--muted);font-size:11px}.pool-stat b{display:block;margin-top:5px}
+.footer{text-align:center;color:#62687a;font-size:11px;margin-top:30px}
+.links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}.links a{color:#9e96ff;text-decoration:none;font-size:11px}
+@media(max-width:900px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.side-card{margin:0}}
+@media(max-width:650px){
+ .nav{height:68px}.network{display:none}main{padding-top:15px}.hero{padding:20px 0}.hero h1{font-size:51px}.stats{grid-template-columns:1fr}.side{display:block}.amount{font-size:28px}.grid,.grid3,.pool-hero{grid-template-columns:1fr}.card{border-radius:22px}.tabs{position:sticky;top:8px;z-index:5}
+}
+</style>
+</head>
 <body>
-<nav class="nav"><div class="brand"><div class="logo">N</div>Numen DEX</div><div class="wallet"><span class="network">NUMEN MAINNET • 32026</span> <button id="connect">Connect Wallet</button></div></nav>
+<nav class="nav">
+ <div class="brand"><div class="logo">N</div><span>Numen DEX</span></div>
+ <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect">Connect Wallet</button></div>
+</nav>
+
 <main>
-<section class="hero"><h1>Trade on Numen.</h1><p>Native NUMN liquidity, swaps and pools with on-chain execution. Your wallet signs every transaction.</p></section>
-<div class="tabs"><button class="navtab active" data-view="swapView">Swap</button><button class="navtab" data-view="poolsView">Pools</button><button class="navtab" data-view="liqView">Liquidity</button></div>
+<section class="hero">
+ <div class="eyebrow"><span class="dot"></span> LIVE ON NUMEN MAINNET</div>
+ <h1>Trade without friction.</h1>
+ <p>Native NUMN swaps, permissionless pools and liquidity — executed directly on Numen Mainnet with your wallet.</p>
+ <div class="stats">
+  <div class="stat"><b>0.05%</b><span>Platform fee</span></div>
+  <div class="stat"><b>0.30%</b><span>AMM fee</span></div>
+  <div class="stat"><b>32026</b><span>Numen Chain ID</span></div>
+ </div>
+</section>
+
+<div class="tabs">
+ <button class="navtab active" data-view="swapView">Swap</button>
+ <button class="navtab" data-view="poolsView">Pools</button>
+ <button class="navtab" data-view="liqView">Liquidity</button>
+</div>
 
 <section id="swapView" class="view active">
-<div class="card">
-<div class="swapbox"><div class="label">You pay</div><div class="amountrow"><input id="swapAmount" class="amount" placeholder="0.0" inputmode="decimal"><span class="tokenpill">NUMN</span></div><div id="walletBalance" class="small">—</div></div>
-<div class="arrow">↓</div>
-<div class="swapbox"><div class="label">You receive</div><div class="amountrow"><input id="minOut" class="amount" placeholder="Minimum output" inputmode="decimal"><span class="tokenpill">ERC-20</span></div><input id="token" class="input" style="margin-top:12px" placeholder="Token contract address"></div>
-<button id="swapBuy" class="primary">Swap NUMN → Token</button><button id="swapSell" class="secondary" style="width:100%;margin-top:9px">Swap Token → NUMN</button>
-<div id="status" class="status"></div><div class="notice">Platform fee 0.05% • AMM fee 0.30% • Minimum output protects against slippage.</div>
-</div></section>
+ <div class="layout">
+  <div class="card swap-card">
+   <div class="modebar">
+    <button class="mode-btn active" data-mode="buy">NUMN → Token</button>
+    <button class="mode-btn" data-mode="sell">Token → NUMN</button>
+   </div>
+
+   <div class="swapbox">
+    <div class="labelrow"><span class="label" id="payLabel">You pay</span><span class="balance" id="walletBalance">—</span></div>
+    <div class="amountrow">
+     <input id="swapAmount" class="amount" placeholder="0.0" inputmode="decimal" autocomplete="off">
+     <div class="token-select"><span class="token-icon">N</span><span id="paySymbol">NUMN</span><button class="max" id="buyMax">MAX</button></div>
+    </div>
+    <div class="small" id="amountHint" style="color:#666d80;font-size:10px;margin-top:6px">Native NUMN</div>
+   </div>
+
+   <div class="swap-arrow">↓</div>
+
+   <div class="swapbox">
+    <div class="labelrow"><span class="label" id="receiveLabel">You receive</span><span class="balance" id="tokenBalance">—</span></div>
+    <div class="amountrow">
+     <div class="amount" id="quoteOut">—</div>
+     <div class="token-select"><span class="token-icon" id="receiveIcon">T</span><span id="receiveSymbol">TOKEN</span></div>
+    </div>
+    <input id="token" class="address-input" placeholder="Paste ERC-20 token contract address" autocomplete="off">
+    <div style="display:flex;justify-content:space-between;margin-top:6px">
+      <span id="tokenName" style="font-size:10px;color:#666d80">ERC-20 token</span>
+      <button class="max" id="tokenMax">MAX</button>
+    </div>
+   </div>
+
+   <div class="quote">
+    <div class="quote-line"><span>Minimum received</span><strong id="minimumReceived">—</strong></div>
+    <div class="quote-line"><span>Platform fee</span><strong>0.05%</strong></div>
+    <div class="quote-line"><span>AMM fee</span><strong>0.30%</strong></div>
+   </div>
+
+   <div class="settings"><span>Slippage tolerance</span><select id="slippage"><option value="0.1">0.1%</option><option value="0.5" selected>0.5%</option><option value="1">1%</option><option value="2">2%</option><option value="5">5%</option></select></div>
+
+   <button id="swapAction" class="primary">Swap NUMN → Token</button>
+   <div id="status" class="status"></div>
+   <div class="notice">Quotes and balances are read from the live chain. Your wallet signs every transaction. Never sign a transaction you have not reviewed.</div>
+  </div>
+
+  <aside class="side">
+   <div class="card side-card">
+    <h3>Router</h3>
+    <div class="side-line"><span>Native Router</span><b><a id="routerLink" target="_blank" rel="noopener">0x…</a></b></div>
+    <div class="side-line"><span>Factory</span><b><a id="factoryLink" target="_blank" rel="noopener">0x…</a></b></div>
+    <div class="side-line"><span>Fee wallet</span><b><a id="feeLink" target="_blank" rel="noopener">0x…</a></b></div>
+   </div>
+   <div class="card side-card">
+    <h3>Wallet</h3>
+    <div class="side-line"><span>Address</span><b id="walletAddress">Not connected</b></div>
+    <div class="side-line"><span>NUMN</span><b id="nativeBalance">—</b></div>
+   </div>
+   <div class="card side-card">
+    <h3>Native NUMN</h3>
+    <div class="side-line"><span>Interface</span><b class="mono">0x…0802</b></div>
+    <div class="side-line"><span>Decimals</span><b>18</b></div>
+   </div>
+  </aside>
+ </div>
+</section>
 
 <section id="poolsView" class="view">
-<div class="card"><div class="sectionhead"><h2>Explore Pool</h2><button id="refreshPool" class="secondary">Refresh</button></div>
-<input id="poolToken" class="input" placeholder="ERC-20 token address"><div id="poolStatus" class="status">Enter a token address to read live on-chain reserves.</div>
-<div id="poolCard" class="hidden"><div class="metric"><span>Pair</span><strong id="pairAddress" class="mono"></strong></div><div class="metric"><span>NUMN reserve</span><strong id="reserveNumN"></strong></div><div class="metric"><span>Token reserve</span><strong id="reserveToken"></strong></div><div class="metric"><span>LP supply</span><strong id="lpSupply"></strong></div></div>
-<div style="margin-top:14px"><button id="createPool" class="primary">Create NUMN / Token Pool</button></div></div></section>
+ <div class="card">
+  <div class="sectionhead"><div><h2 style="margin:0">Pools</h2><div class="small" style="color:#777d90;margin-top:4px">Explore live NUMN liquidity</div></div><button id="refreshPool" class="secondary">Refresh</button></div>
+  <input id="poolToken" class="input" placeholder="ERC-20 token contract address" autocomplete="off">
+  <div id="poolStatus" class="status">Enter a token address to read live on-chain reserves.</div>
+  <div id="poolCard" class="hidden">
+   <div class="pool-hero">
+    <div class="pool-stat"><span>NUMN reserve</span><b id="reserveNumN">—</b></div>
+    <div class="pool-stat"><span>Token reserve</span><b id="reserveToken">—</b></div>
+    <div class="pool-stat"><span>Pool price</span><b id="poolPrice">—</b></div>
+    <div class="pool-stat"><span>LP supply</span><b id="lpSupply">—</b></div>
+   </div>
+   <div class="metric"><span>Pair</span><strong><a id="pairLink" class="mono" target="_blank" rel="noopener" id="pairAddress">—</a></strong></div>
+  </div>
+  <button id="createPool" class="primary">Create NUMN / Token Pool</button>
+  <div class="notice">Pool creation is permissionless and creates a real on-chain pair. A new pool has no liquidity until liquidity is supplied.</div>
+ </div>
+</section>
 
 <section id="liqView" class="view">
-<div class="card"><div class="sectionhead"><h2>Liquidity</h2><span class="small">Provide liquidity • earn AMM fees</span></div>
-<div class="grid"><input id="liqToken" class="input" placeholder="ERC-20 token address"><input id="liqNumN" class="input" placeholder="NUMN amount" inputmode="decimal"><input id="liqTokenAmount" class="input" placeholder="Token amount" inputmode="decimal"></div>
-<div class="grid" style="margin-top:12px"><button id="add" class="primary" style="margin:0">Add liquidity</button><button id="loadPool" class="secondary">Read pool</button></div>
-<div id="liqStatus" class="status"></div><div class="notice">Pool creation and liquidity transactions are real Mainnet transactions. Always verify the token contract and amounts before signing.</div></div></section>
+ <div class="card">
+  <div class="sectionhead"><div><h2 style="margin:0">Liquidity</h2><div class="small" style="color:#777d90;margin-top:4px">Supply liquidity and receive NLP LP tokens</div></div></div>
+  <div class="grid">
+   <input id="liqToken" class="input" placeholder="ERC-20 token address">
+   <input id="liqNumN" class="input" placeholder="NUMN amount" inputmode="decimal">
+   <input id="liqTokenAmount" class="input" placeholder="Token amount" inputmode="decimal">
+   <input id="removeLp" class="input" placeholder="LP tokens to remove" inputmode="decimal">
+  </div>
+  <div class="grid" style="margin-top:10px">
+   <button id="addLiquidity" class="primary" style="margin:0">Add liquidity</button>
+   <button id="removeLiquidity" class="secondary">Remove liquidity</button>
+  </div>
+  <div class="row" style="margin-top:12px">
+   <span class="small">Your LP balance: <b id="lpBalance" style="color:#fff">—</b></span>
+   <button id="removeLpMax" class="max">MAX LP</button>
+  </div>
+  <div class="small" style="margin-top:8px;color:#777d90">Pair: <span id="pairForRemove">—</span></div>
+  <div id="liqStatus" class="status"></div>
+  <button id="loadLiq" class="secondary" style="margin-top:10px;width:100%">Refresh liquidity position</button>
+  <div class="notice">This is custom AMM/router code and is not independently audited. Use controlled amounts until you have completed your own contract review and testing.</div>
+ </div>
+</section>
 
-<div class="footer">Numen Mainnet • Chain ID 32026 • Native NUMN interface 0x…0802</div>
+<div class="footer">
+ Numen Mainnet • Chain ID 32026 • Native NUMN interface 0x…0802
+ <div class="links"><a id="routerFooter" href="https://explorer.numen-network.org" target="_blank" rel="noopener">Router on Explorer</a><span>•</span><a href="https://numen-network.org/build" target="_blank" rel="noopener">Numen Build</a></div>
+</div>
 </main>
-<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script><script src="config.js"></script><script src="app.js"></script>
-</body></html>
+
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
