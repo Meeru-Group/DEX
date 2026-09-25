@@ -1,1 +1,1 @@
-window.DEX_CONFIG={chainId:32026,rpc:"https://rpc.numen-network.org",router:"",factory:"",wnumN:"",feeRecipient:"0x0db8300836bd652c361c4158a8e69167cf33571f"};
+window.DEX_CONFIG={chainId:32026,rpc:"https://rpc.numen-network.org",router:"0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960",factory:"0x1125b46b31122cF5b99DFeb4575022df5b0f89b8",wnumN:"0x2c1BE029955c71E07064Fdba793609D719B218CE",nativeNumN:"0x0000000000000000000000000000000000000802",feeRecipient:"0x0db8300836bd652c361c4158a8e69167cf33571f"};
