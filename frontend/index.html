@@ -1,1 +1,57 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Numen DEX</title><style>body{font-family:system-ui;background:#070812;color:#fff;margin:0;padding:20px}.wrap{max-width:900px;margin:auto}.card{background:#101328;border:1px solid #2a3150;border-radius:22px;padding:22px;margin:14px 0}button,input{padding:12px;border-radius:12px;border:1px solid #38405f;background:#0b0f20;color:#fff}button{cursor:pointer}.grid{display:grid;gap:12px}.muted{color:#aab3d0}code{word-break:break-all}</style></head><body><div class="wrap"><div class="card"><h1>Numen DEX</h1><div class="muted">Numen Mainnet • Chain ID 32026 • On-chain only</div><button id="connect">Connect Wallet</button><div id="wallet" class="muted"></div></div><div class="card"><h2>NUMN ↔ ERC-20</h2><div class="grid"><input id="token" placeholder="ERC-20 token address"><input id="amount" placeholder="Amount"><input id="minOut" placeholder="Minimum output (0 = no protection)"><button id="create">Create NUMN/Token Pool</button><button id="swapBuy">Swap NUMN → Token</button><button id="swapSell">Swap Token → NUMN</button></div><div id="status" class="muted"></div></div><div class="card"><h2>Liquidity</h2><div class="grid"><input id="liqToken" placeholder="ERC-20 token address"><input id="liqTokenAmount" placeholder="Token amount"><input id="liqNumN" placeholder="NUMN amount"><button id="add">Add liquidity</button><input id="lp" placeholder="LP token amount"><button id="remove">Remove liquidity</button></div><div id="liqStatus" class="muted"></div></div><div class="card"><h2>Live Pool</h2><button id="refresh">Read on-chain pool</button><pre id="pool" class="muted"></pre></div></div><script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script><script src="config.js"></script><script src="app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Numen DEX — Native NUMN</title>
+<meta name="theme-color" content="#070914">
+<style>
+:root{--bg:#070914;--panel:rgba(17,21,42,.78);--panel2:rgba(12,15,31,.88);--line:rgba(255,255,255,.09);--text:#f7f8ff;--muted:#969db7;--accent:#8b7cff;--accent2:#42d9ff;--good:#52e3a4;--danger:#ff718f;--shadow:0 24px 80px rgba(0,0,0,.42)}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 500px at 15% -10%,rgba(139,124,255,.22),transparent 55%),radial-gradient(800px 500px at 100% 10%,rgba(66,217,255,.13),transparent 55%),var(--bg);color:var(--text);font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;background:linear-gradient(rgba(255,255,255,.018) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.018) 1px,transparent 1px);background-size:48px 48px;mask-image:linear-gradient(to bottom,black,transparent 85%)}
+.nav{height:76px;display:flex;align-items:center;justify-content:space-between;max-width:1180px;margin:auto;padding:0 22px;position:relative;z-index:2}.brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:20px}.logo{width:38px;height:38px;border-radius:13px;background:conic-gradient(from 180deg,#8b7cff,#42d9ff,#8b7cff);box-shadow:0 0 35px rgba(139,124,255,.4);display:grid;place-items:center;font-weight:900}.network{font-size:12px;color:#b9c0d9;background:rgba(255,255,255,.05);border:1px solid var(--line);padding:8px 11px;border-radius:999px}
+main{max-width:1180px;margin:auto;padding:38px 18px 80px}.hero{text-align:center;margin:28px 0 38px}.hero h1{font-size:clamp(42px,7vw,76px);line-height:.98;letter-spacing:-.055em;margin:0 0 18px;background:linear-gradient(100deg,#fff,#b9b1ff 48%,#8eeaff);-webkit-background-clip:text;background-clip:text;color:transparent}.hero p{color:var(--muted);font-size:16px;margin:auto;max-width:620px}.layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(320px,.7fr);gap:22px;align-items:start}.card{background:linear-gradient(145deg,rgba(25,30,57,.82),rgba(10,13,28,.9));border:1px solid var(--line);border-radius:28px;box-shadow:var(--shadow);backdrop-filter:blur(24px);padding:22px}.swap{padding:14px}.tabs{display:flex;gap:7px;background:rgba(0,0,0,.2);padding:5px;border-radius:15px;margin-bottom:16px}.tabs button{flex:1;background:transparent;border:0;color:var(--muted);padding:11px;border-radius:11px}.tabs button.active{background:rgba(255,255,255,.08);color:#fff}.tokenbox{background:rgba(3,5,15,.52);border:1px solid var(--line);border-radius:22px;padding:15px;margin:10px 0}.row{display:flex;align-items:center;justify-content:space-between;gap:12px}.label{font-size:12px;color:var(--muted);margin-bottom:7px}.tokenbox input,.input{width:100%;border:0;outline:0;background:transparent;color:#fff;font-size:30px;font-weight:650;min-width:0}.tokenbox input::placeholder,.input::placeholder{color:#4f566e}.pill{border:1px solid var(--line);background:rgba(255,255,255,.055);border-radius:13px;padding:10px 13px;font-weight:750;white-space:nowrap}.switch{margin:-2px auto;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:#171c36;border:1px solid var(--line);font-size:19px;position:relative;z-index:2}.primary{width:100%;border:0;border-radius:18px;padding:17px;background:linear-gradient(100deg,#7565ff,#42c9f6);color:white;font-size:16px;font-weight:800;box-shadow:0 12px 30px rgba(92,100,255,.22);margin-top:10px}.primary:active{transform:translateY(1px)}button{font:inherit;cursor:pointer}.secondary{border:1px solid var(--line);background:rgba(255,255,255,.045);color:#fff;border-radius:14px;padding:12px 15px}.wallet{display:flex;align-items:center;gap:10px}.wallet button{border:1px solid rgba(255,255,255,.1);background:#fff;color:#0a0c17;padding:11px 15px;border-radius:13px;font-weight:800}.wallet button.connected{background:rgba(82,227,164,.15);color:var(--good);border-color:rgba(82,227,164,.25)}.section-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}.section-title h2{margin:0;font-size:18px}.metric{display:flex;justify-content:space-between;padding:15px 0;border-bottom:1px solid var(--line);color:var(--muted)}.metric strong{color:#fff}.small{font-size:12px;color:var(--muted)}.status{min-height:22px;margin-top:12px;color:var(--muted);font-size:13px;word-break:break-word}.status.ok{color:var(--good)}.status.error{color:var(--danger)}.hidden{display:none}.formgrid{display:grid;gap:10px}.inputwrap{border:1px solid var(--line);background:rgba(3,5,15,.52);border-radius:16px;padding:12px 14px}.inputwrap .input{font-size:16px}.footer{text-align:center;color:#626982;font-size:12px;margin-top:38px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.link{color:#a7dfff}.notice{border:1px solid rgba(139,124,255,.2);background:rgba(139,124,255,.07);padding:12px 14px;border-radius:16px;color:#bfc4dc;font-size:12px;line-height:1.55;margin-top:12px}
+@media(max-width:820px){.layout{grid-template-columns:1fr}.nav{height:68px}.network{display:none}.hero{margin-top:20px}.card{border-radius:23px}.tokenbox input{font-size:25px}}
+</style>
+</head>
+<body>
+<nav class="nav"><div class="brand"><div class="logo">N</div><span>Numen DEX</span></div><div class="wallet"><span class="network">NUMEN MAINNET • 32026</span><button id="connect">Connect Wallet</button></div></nav>
+<main>
+<section class="hero"><h1>Swap on Numen.</h1><p>Non-custodial, on-chain trading powered by native NUMN. No custodial balances. No fake data.</p></section>
+<div class="layout">
+<section class="card swap">
+<div class="tabs"><button class="active">Swap</button><button onclick="document.getElementById('liquidity').scrollIntoView({behavior:'smooth'})">Liquidity</button></div>
+<div class="tokenbox"><div class="label">You pay</div><div class="row"><input id="swapAmount" placeholder="0.0" inputmode="decimal"><span class="pill">NUMN</span></div><div id="walletBalance" class="small">—</div></div>
+<div class="switch">↓</div>
+<div class="tokenbox"><div class="label">You receive</div><div class="row"><input id="minOut" placeholder="Minimum output" inputmode="decimal"><span class="pill">ERC-20</span></div><input id="token" class="input" style="font-size:13px;margin-top:12px" placeholder="Token contract address"></div>
+<button id="swapBuy" class="primary">Swap NUMN → Token</button>
+<button id="swapSell" class="secondary" style="width:100%;margin-top:9px">Swap Token → NUMN</button>
+<div id="status" class="status"></div>
+<div class="notice">Platform fee: 0.05% • AMM fee: 0.30% • Minimum output is your slippage protection. Always verify token address before signing.</div>
+</section>
+<aside class="card">
+<div class="section-title"><h2>Pool</h2><button id="refreshPool" class="secondary">Refresh</button></div>
+<div id="poolStatus" class="status">Enter a token address to read the live pool.</div>
+<div id="poolCard" class="hidden">
+<div class="metric"><span>Pair</span><strong id="pairAddress" class="mono"></strong></div>
+<div class="metric"><span>NUMN reserve</span><strong id="reserveNumN"></strong></div>
+<div class="metric"><span>Token reserve</span><strong id="reserveToken"></strong></div>
+<div class="metric"><span>LP supply</span><strong id="lpSupply"></strong></div>
+</div>
+</aside>
+</div>
+<section id="liquidity" class="card" style="margin-top:22px">
+<div class="section-title"><h2>Add liquidity</h2><span class="small">Earn LP fees from swaps</span></div>
+<div class="formgrid">
+<div class="inputwrap"><input id="liqToken" class="input" placeholder="ERC-20 token address"></div>
+<div class="inputwrap"><input id="liqNumN" class="input" placeholder="NUMN amount" inputmode="decimal"></div>
+<div class="inputwrap"><input id="liqTokenAmount" class="input" placeholder="Token amount" inputmode="decimal"></div>
+</div>
+<div class="row" style="margin-top:10px;flex-wrap:wrap"><button id="create" class="secondary">Create NUMN/Token Pair</button><button id="add" class="primary" style="width:auto;min-width:180px;margin:0">Add liquidity</button><button id="loadPool" class="secondary">Read pool</button></div>
+<div id="status2" class="status"></div>
+</section>
+<div class="footer">Numen Mainnet • Native NUMN at <span class="mono">0x…0802</span> • On-chain execution only</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
+<script src="config.js"></script><script src="app.js"></script>
+</body></html>
