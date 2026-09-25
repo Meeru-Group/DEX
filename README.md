@@ -1,36 +1,22 @@
-# Numen World-Class 3D DEX
+# Numen Mainnet DEX — REAL ONLY
 
-Mainnet-focused DEX UI + AMM contracts for Numen.
+This repository contains a non-custodial AMM intended for Numen Mainnet (EVM). It contains no fake balances, simulated swaps, demo transactions, or mock blockchain data. The frontend reads and writes blockchain state through the configured Numen RPC and wallet.
 
-## Network
-- Numen Mainnet
-- Chain ID: 32026
-- RPC: https://rpc.numen-network.org
+Network: Numen Mainnet
+Chain ID: 32026
+RPC: https://rpc.numen-network.org
+Platform fee: 0.05% (5 BPS)
+Fee recipient: 0x0db8300836bd652c361c4158a8e69167cf33571f
+AMM fee: 0.30%
 
-## Fees
-- Platform fee: 0.05% (5 BPS)
-- AMM fee: 0.30% (30 BPS)
-- Fee recipient: `0x0db8300836bd652c361c4158a8e69167cf33571f`
+## Deployment
+1. Copy `.env.example` to `.env`.
+2. Put your deployer private key ONLY in local `.env`; never commit it.
+3. Ensure the wallet has enough NUMN for Mainnet gas.
+4. Run `npm install` then `npx hardhat compile`.
+5. Run `npx hardhat run scripts/deploy.js --network numen`.
+6. Put the real WNUMN, Factory and Router addresses printed by the deployment into `frontend/config.js`.
 
-## Frontend
-The frontend is a responsive glass/3D-style Web3 UI with:
-- Swap
-- Pools
-- Add Liquidity
-- Remove Liquidity
-- Wallet connection
-- Native NUMN support
-- ERC-20 token support
-- Live pool/reserve reads
-- Quotes from the on-chain router
-- Slippage controls
-- Transaction links/status
-- No fake balances or simulated transactions
+The deployment script refuses to deploy unless the connected network reports chain ID 32026. No contract address is invented in this package.
 
-## Contracts
-- WNUMN.sol
-- DEXPair.sol
-- DEXFactory.sol
-- DEXRouter.sol
-
-IMPORTANT: This is not an audited protocol and is not deployed by this package. Test and audit before using real funds. After deployment, put the actual WNUMN, Factory and Router addresses into `frontend/config.js`.
+IMPORTANT: This is custom AMM code and has not been independently audited. Do not add meaningful funds until you have reviewed/tested/audited the contracts.
