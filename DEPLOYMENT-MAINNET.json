@@ -1,14 +1,18 @@
 {
   "network": {
     "name": "Numen Mainnet",
-    "chainId": 32026
+    "chainId": 32026,
+    "nativeToken": "NUMN",
+    "nativeTokenErc20Address": "0x0000000000000000000000000000000000000802"
   },
   "deployment": {
     "factory": "0x1125b46b31122cF5b99DFeb4575022df5b0f89b8",
     "router": "0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960",
     "feeRecipient": "0x0db8300836bd652c361c4158a8e69167cf33571f",
     "factoryDeploymentTx": "0x6094dd3089655f0eeacaa6aa7fa2ab782457f5f01309dc60384cebc1d417b119",
-    "routerDeploymentTx": "0x4bec462f3e97b81e247ed66ca9e421d8d533daa8bbdf4672c23968efff29dd7"
+    "routerDeploymentTx": "0x4bec462f3e97b81e247ed66ca9e421d8d533daa8bbdf4672c23968efff29dd7",
+    "wnumN_supplied_to_router": "0x2c1BE029955c71E07064Fdba793609D719B218CE",
+    "wnumN_status": "UNVERIFIED \u2014 do not guess or treat as confirmed deployment address"
   },
   "notes": [
     "Factory and Router addresses above were confirmed from successful Numen Mainnet transactions.",
