@@ -1,13 +1,3 @@
 const hre=require("hardhat");
-async function main(){
-  const [deployer]=await hre.ethers.getSigners();
-  const feeRecipient="0x0db8300836bd652c361c4158a8e69167cf33571f";
-  const W=await hre.ethers.getContractFactory("WNUMN");
-  const w=await W.deploy(); await w.waitForDeployment();
-  const F=await hre.ethers.getContractFactory("DEXFactory");
-  const f=await F.deploy(); await f.waitForDeployment();
-  const R=await hre.ethers.getContractFactory("DEXRouter");
-  const r=await R.deploy(await f.getAddress(),await w.getAddress(),feeRecipient); await r.waitForDeployment();
-  console.log({chainId:32026,deployer:deployer.address,WNUMN:await w.getAddress(),factory:await f.getAddress(),router:await r.getAddress(),feeRecipient});
-}
-main().catch(e=>{console.error(e);process.exit(1);});
+async function main(){const [deployer]=await hre.ethers.getSigners();const fee=process.env.FEE_RECIPIENT;if(!fee)throw new Error("FEE_RECIPIENT missing");const net=await hre.ethers.provider.getNetwork();if(net.chainId!==32026n)throw new Error("Refusing deployment: not Numen Mainnet chain 32026");const W=await hre.ethers.getContractFactory("WNUMN");const w=await W.deploy();await w.waitForDeployment();const F=await hre.ethers.getContractFactory("DEXFactory");const f=await F.deploy();await f.waitForDeployment();const R=await hre.ethers.getContractFactory("DEXRouter");const r=await R.deploy(await f.getAddress(),await w.getAddress(),fee);await r.waitForDeployment();console.log("NUMEN MAINNET DEPLOYMENT");console.log("deployer",deployer.address);console.log("WNUMN",await w.getAddress());console.log("FACTORY",await f.getAddress());console.log("ROUTER",await r.getAddress());console.log("FEE_RECIPIENT",fee);}
+main().catch(e=>{console.error(e);process.exit(1)});
