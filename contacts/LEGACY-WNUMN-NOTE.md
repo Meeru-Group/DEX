@@ -1,0 +1,1 @@
+Legacy WNUMN-based router retained for reference only. Current frontend targets NumenNativeRouter and native NUMN precompile.
