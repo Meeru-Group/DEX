@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07080d">
-<title>Numen DEX — Native NUMN</title>
+<title>WTMR DEX — Numen Mainnet</title>
+<link rel="icon" type="image/png" href="assets/wtmr-dex-logo.png">
 <style>
 :root{
  --bg:#07080d;--panel:rgba(18,20,31,.82);--panel2:rgba(11,13,21,.94);
@@ -36,6 +37,7 @@ button{cursor:pointer}
  align-items:center;justify-content:space-between;position:relative;z-index:2;
 }
 .brand{display:flex;align-items:center;gap:11px;font-weight:900;letter-spacing:-.03em}
+.brand-logo{width:132px;height:46px;object-fit:contain;display:block;filter:drop-shadow(0 0 12px rgba(255,255,255,.12))}
 .logo{
  width:40px;height:40px;border-radius:14px;display:grid;place-items:center;
  background:linear-gradient(135deg,#8b7cff,#52dfff);box-shadow:0 0 38px rgba(104,117,255,.38);
@@ -153,8 +155,8 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 </head>
 <body>
 <nav class="nav">
- <div class="brand"><div class="logo">N</div><span>Numen DEX</span></div>
- <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect">Connect Wallet</button></div>
+ <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="WTMR DEX"><span>WTMR DEX</span></div>
+ <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
 </nav>
 
 <main>

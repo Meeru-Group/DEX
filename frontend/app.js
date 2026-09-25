@@ -42,6 +42,53 @@ let signer = null;
 let user = null;
 let swapMode = "buy";
 let lastQuote = null;
+let injectedProvider = null;
+const discoveredWallets = [];
+
+function announceWalletProvider(event) {
+  const detail = event?.detail;
+  if (!detail?.provider) return;
+  if (!discoveredWallets.some(x => x.provider === detail.provider)) {
+    discoveredWallets.push(detail);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("eip6963:announceProvider", announceWalletProvider);
+  window.dispatchEvent(new Event("eip6963:requestProvider"));
+}
+
+function getInjectedProvider() {
+  if (injectedProvider) return injectedProvider;
+
+  if (discoveredWallets.length) {
+    const preferred = discoveredWallets.find(x =>
+      /brave|metamask/i.test(`${x.info?.name || ""} ${x.info?.rdns || ""}`)
+    );
+    injectedProvider = (preferred || discoveredWallets[0]).provider;
+    return injectedProvider;
+  }
+
+  if (window.ethereum) {
+    if (Array.isArray(window.ethereum.providers) && window.ethereum.providers.length) {
+      const preferred = window.ethereum.providers.find(p =>
+        /brave|metamask/i.test(`${p?.providerInfo?.name || ""} ${p?.providerInfo?.rdns || ""}`)
+      );
+      injectedProvider = preferred || window.ethereum.providers[0];
+    } else {
+      injectedProvider = window.ethereum;
+    }
+  }
+
+  return injectedProvider;
+}
+
+function walletErrorMessage(error) {
+  const code = error?.code;
+  if (code === 4001) return "Wallet connection was rejected by the user.";
+  if (code === -32002) return "Wallet request is already pending. Open your wallet and approve it.";
+  return error?.shortMessage || error?.message || "Wallet connection failed.";
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -114,25 +161,81 @@ function fmt(value, decimals = 4) {
 }
 
 async function connect() {
-  if (!window.ethereum) throw new Error("No EVM wallet detected. Open this DEX in a compatible wallet browser.");
-  provider = new ethers.BrowserProvider(window.ethereum);
+  const eth = getInjectedProvider();
 
+  if (!eth) {
+    throw new Error(
+      "No wallet provider detected. Open dex.meerugroup.in in Brave Wallet/MetaMask wallet browser, or enable the wallet's dApp provider."
+    );
+  }
+
+  injectedProvider = eth;
+  const wallet = new ethers.BrowserProvider(eth, "any");
+
+  try {
+    // Explicitly request accounts so the wallet popup opens.
+    await eth.request({ method: "eth_requestAccounts" });
+  } catch (e) {
+    throw new Error(walletErrorMessage(e));
+  }
+
+  provider = wallet;
   let network = await provider.getNetwork();
+
   if (Number(network.chainId) !== chainId) {
     try {
-      await window.ethereum.request({
+      await eth.request({
         method: "wallet_switchEthereumChain",
         params: [{ chainId: "0x" + chainId.toString(16) }]
       });
-      provider = new ethers.BrowserProvider(window.ethereum);
-      network = await provider.getNetwork();
     } catch (e) {
-      throw new Error(`Switch wallet to ${chainName} (Chain ID ${chainId}).`);
+      // 4902 means the chain is not yet configured in the wallet.
+      if (e?.code === 4902 || e?.data?.originalError?.code === 4902) {
+        try {
+          await eth.request({
+            method: "wallet_addEthereumChain",
+            params: [{
+              chainId: "0x" + chainId.toString(16),
+              chainName,
+              nativeCurrency: {
+                name: "NUMN",
+                symbol: "NUMN",
+                decimals: 18
+              },
+              rpcUrls: [rpc],
+              blockExplorerUrls: [explorer]
+            }]
+          });
+
+          await eth.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: "0x" + chainId.toString(16) }]
+          });
+        } catch (addError) {
+          throw new Error(walletErrorMessage(addError));
+        }
+      } else {
+        throw new Error(
+          `Switch wallet to ${chainName} (Chain ID ${chainId}). ${walletErrorMessage(e)}`
+        );
+      }
     }
+
+    network = await provider.getNetwork();
   }
 
-  signer = await provider.getSigner();
-  user = await signer.getAddress();
+  if (Number(network.chainId) !== chainId) {
+    throw new Error(
+      `Wrong network. Wallet is on Chain ID ${network.chainId}; Numen Mainnet requires ${chainId}.`
+    );
+  }
+
+  try {
+    signer = await provider.getSigner();
+    user = await signer.getAddress();
+  } catch (e) {
+    throw new Error(walletErrorMessage(e));
+  }
 
   $("connect").textContent = shortAddr(user);
   $("connect").classList.add("connected");
@@ -143,6 +246,7 @@ async function connect() {
   await refreshTokenBalance();
   await refreshPoolOverview();
   await loadLiquidityInfo();
+
   setStatus("Wallet connected to Numen Mainnet.", "ok");
 }
 
@@ -669,9 +773,32 @@ async function init() {
     } catch {}
   });
 
-  if (window.ethereum) {
-    window.ethereum.on?.("accountsChanged", () => location.reload());
-    window.ethereum.on?.("chainChanged", () => location.reload());
+  const eth = getInjectedProvider();
+  if (eth?.on) {
+    eth.on("accountsChanged", async (accounts) => {
+      if (!accounts || !accounts.length) {
+        signer = null;
+        user = null;
+        $("connect").textContent = "Connect Wallet";
+        $("connect").classList.remove("connected");
+        $("walletAddress").textContent = "Not connected";
+        setStatus("Wallet disconnected.", "");
+        return;
+      }
+      try {
+        await connect();
+      } catch (e) {
+        setStatus(walletErrorMessage(e), "error");
+      }
+    });
+
+    eth.on("chainChanged", async () => {
+      try {
+        await connect();
+      } catch (e) {
+        setStatus(walletErrorMessage(e), "error");
+      }
+    });
   }
 }
 
