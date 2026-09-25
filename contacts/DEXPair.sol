@@ -1,133 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
-import "./IERC20.sol";
-
-contract DEXPair {
-    address public immutable token0;
-    address public immutable token1;
-    uint256 public reserve0;
-    uint256 public reserve1;
-    uint256 public totalSupply;
-    mapping(address=>uint256) public balanceOf;
-    mapping(address=>mapping(address=>uint256)) public allowance;
-
-    uint256 public constant MINIMUM_LIQUIDITY=1000;
-    uint256 private constant BPS=10000;
-    uint256 private constant LP_FEE_BPS=30;
-    bool private locked;
-
-    event Approval(address indexed owner,address indexed spender,uint256 value);
-    event Transfer(address indexed from,address indexed to,uint256 value);
-    event Mint(address indexed sender,uint256 amount0,uint256 amount1);
-    event Burn(address indexed sender,uint256 amount0,uint256 amount1,address indexed to);
-    event Swap(address indexed sender,uint256 amount0In,uint256 amount1In,uint256 amount0Out,uint256 amount1Out,address indexed to);
-    event Sync(uint256 reserve0,uint256 reserve1);
-
-    modifier lock(){require(!locked,"LOCKED");locked=true;_;locked=false;}
-
-    constructor(address a,address b){
-        require(a!=address(0)&&b!=address(0)&&a!=b,"TOKENS");
-        token0=a<b?a:b;
-        token1=a<b?b:a;
-    }
-
-    function approve(address spender,uint256 amount) external returns(bool){
-        allowance[msg.sender][spender]=amount;
-        emit Approval(msg.sender,spender,amount);
-        return true;
-    }
-    function transfer(address to,uint256 amount) external returns(bool){
-        require(balanceOf[msg.sender]>=amount,"BALANCE");
-        balanceOf[msg.sender]-=amount;
-        balanceOf[to]+=amount;
-        emit Transfer(msg.sender,to,amount);
-        return true;
-    }
-    function transferFrom(address from,address to,uint256 amount) external returns(bool){
-        require(balanceOf[from]>=amount,"BALANCE");
-        uint256 a=allowance[from][msg.sender];
-        require(a>=amount,"ALLOWANCE");
-        if(a!=type(uint256).max) allowance[from][msg.sender]=a-amount;
-        balanceOf[from]-=amount;
-        balanceOf[to]+=amount;
-        emit Transfer(from,to,amount);
-        return true;
-    }
-
-    function mint(address to) external lock returns(uint256 liquidity){
-        uint256 b0=IERC20(token0).balanceOf(address(this));
-        uint256 b1=IERC20(token1).balanceOf(address(this));
-        uint256 a0=b0-reserve0;
-        uint256 a1=b1-reserve1;
-        if(totalSupply==0){
-            uint256 root=_sqrt(a0*a1);
-            require(root>MINIMUM_LIQUIDITY,"INITIAL_LIQUIDITY");
-            balanceOf[address(0)]=MINIMUM_LIQUIDITY;
-            totalSupply=MINIMUM_LIQUIDITY;
-            liquidity=root-MINIMUM_LIQUIDITY;
-        } else {
-            uint256 l0=a0*totalSupply/reserve0;
-            uint256 l1=a1*totalSupply/reserve1;
-            liquidity=l0<l1?l0:l1;
-        }
-        require(liquidity>0,"LIQUIDITY");
-        balanceOf[to]+=liquidity;
-        totalSupply+=liquidity;
-        reserve0=b0;
-        reserve1=b1;
-        emit Transfer(address(0),to,liquidity);
-        emit Mint(msg.sender,a0,a1);
-        emit Sync(reserve0,reserve1);
-    }
-
-    function burn(address to) external lock returns(uint256 amount0,uint256 amount1){
-        uint256 liquidity=balanceOf[address(this)];
-        require(liquidity>0,"LIQUIDITY");
-        uint256 b0=IERC20(token0).balanceOf(address(this));
-        uint256 b1=IERC20(token1).balanceOf(address(this));
-        amount0=liquidity*b0/totalSupply;
-        amount1=liquidity*b1/totalSupply;
-        require(amount0>0&&amount1>0,"ZERO");
-        balanceOf[address(this)]=0;
-        totalSupply-=liquidity;
-        emit Transfer(address(this),address(0),liquidity);
-        _send(token0,to,amount0);
-        _send(token1,to,amount1);
-        reserve0=IERC20(token0).balanceOf(address(this));
-        reserve1=IERC20(token1).balanceOf(address(this));
-        emit Burn(msg.sender,amount0,amount1,to);
-        emit Sync(reserve0,reserve1);
-    }
-
-    function swap(uint256 amount0Out,uint256 amount1Out,address to) external lock {
-        require(amount0Out>0||amount1Out>0,"OUTPUT");
-        require(amount0Out<reserve0&&amount1Out<reserve1,"RESERVE");
-        require(to!=token0&&to!=token1,"RECIPIENT");
-        if(amount0Out>0)_send(token0,to,amount0Out);
-        if(amount1Out>0)_send(token1,to,amount1Out);
-
-        uint256 b0=IERC20(token0).balanceOf(address(this));
-        uint256 b1=IERC20(token1).balanceOf(address(this));
-        uint256 a0=b0>(reserve0-amount0Out)?b0-(reserve0-amount0Out):0;
-        uint256 a1=b1>(reserve1-amount1Out)?b1-(reserve1-amount1Out):0;
-        require(a0>0||a1>0,"INPUT");
-
-        uint256 adjusted0=b0*BPS-a0*LP_FEE_BPS;
-        uint256 adjusted1=b1*BPS-a1*LP_FEE_BPS;
-        require(adjusted0*adjusted1>=reserve0*reserve1*BPS*BPS,"K");
-
-        reserve0=b0;
-        reserve1=b1;
-        emit Swap(msg.sender,a0,a1,amount0Out,amount1Out,to);
-        emit Sync(reserve0,reserve1);
-    }
-
-    function _send(address token,address to,uint256 amount) internal {
-        (bool ok,bytes memory data)=token.call(abi.encodeWithSelector(IERC20.transfer.selector,to,amount));
-        require(ok&&(data.length==0||abi.decode(data,(bool))),"TRANSFER");
-    }
-    function _sqrt(uint256 y) internal pure returns(uint256 z){
-        if(y>3){z=y;uint256 x=y/2+1;while(x<z){z=x;x=(y/x+x)/2;}}
-        else if(y!=0)z=1;
-    }
+import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+contract DEXPair is ERC20,ReentrancyGuard {
+ address public immutable token0; address public immutable token1; uint112 private reserve0; uint112 private reserve1; uint32 private blockTimestampLast; uint256 public constant MINIMUM_LIQUIDITY=1000;
+ event Mint(address indexed sender,uint amount0,uint amount1); event Burn(address indexed sender,uint amount0,uint amount1,address indexed to); event Swap(address indexed sender,uint amount0In,uint amount1In,uint amount0Out,uint amount1Out,address indexed to); event Sync(uint112 reserve0,uint112 reserve1);
+ constructor(address a,address b) ERC20("Numen DEX LP","NLP"){require(a!=b&&a!=address(0)&&b!=address(0),"BAD_TOKENS"); (token0,token1)=a<b?(a,b):(b,a);}
+ function getReserves() external view returns(uint112,uint112,uint32){return(reserve0,reserve1,blockTimestampLast);}
+ function mint(address to) external nonReentrant returns(uint liq){uint b0=IERC20(token0).balanceOf(address(this));uint b1=IERC20(token1).balanceOf(address(this));uint a0=b0-reserve0;uint a1=b1-reserve1;uint s=totalSupply();if(s==0){uint root=_sqrt(a0*a1);require(root>MINIMUM_LIQUIDITY,"INSUFFICIENT");_mint(address(1),MINIMUM_LIQUIDITY);liq=root-MINIMUM_LIQUIDITY;}else{require(reserve0>0&&reserve1>0,"BAD_RESERVE");liq=_min(a0*s/reserve0,a1*s/reserve1);}require(liq>0,"NO_LIQUIDITY");_mint(to,liq);_update(b0,b1);emit Mint(msg.sender,a0,a1);}
+ function burn(address to) external nonReentrant returns(uint a0,uint a1){uint b0=IERC20(token0).balanceOf(address(this));uint b1=IERC20(token1).balanceOf(address(this));uint liq=balanceOf(address(this));uint s=totalSupply();a0=liq*b0/s;a1=liq*b1/s;require(a0>0&&a1>0,"INSUFFICIENT");_burn(address(this),liq);require(IERC20(token0).transfer(to,a0),"T0");require(IERC20(token1).transfer(to,a1),"T1");b0=IERC20(token0).balanceOf(address(this));b1=IERC20(token1).balanceOf(address(this));_update(b0,b1);emit Burn(msg.sender,a0,a1,to);}
+ function swap(uint a0Out,uint a1Out,address to) external nonReentrant{require(a0Out>0||a1Out>0,"NO_OUTPUT");require(a0Out<reserve0&&a1Out<reserve1,"LIQUIDITY");require(to!=token0&&to!=token1,"BAD_TO");if(a0Out>0)require(IERC20(token0).transfer(to,a0Out),"T0");if(a1Out>0)require(IERC20(token1).transfer(to,a1Out),"T1");uint b0=IERC20(token0).balanceOf(address(this));uint b1=IERC20(token1).balanceOf(address(this));uint a0In=b0>reserve0-a0Out?b0-(reserve0-a0Out):0;uint a1In=b1>reserve1-a1Out?b1-(reserve1-a1Out):0;require(a0In>0||a1In>0,"NO_INPUT");uint adj0=b0*1000-a0In*3;uint adj1=b1*1000-a1In*3;require(adj0*adj1>=uint(reserve0)*uint(reserve1)*1e6,"K");_update(b0,b1);emit Swap(msg.sender,a0In,a1In,a0Out,a1Out,to);}
+ function _update(uint b0,uint b1) private {require(b0<=type(uint112).max&&b1<=type(uint112).max,"OVERFLOW");reserve0=uint112(b0);reserve1=uint112(b1);blockTimestampLast=uint32(block.timestamp);emit Sync(reserve0,reserve1);}
+ function _sqrt(uint y) private pure returns(uint z){if(y>3){z=y;uint x=y/2+1;while(x<z){z=x;x=(y/x+x)/2;}}else if(y!=0)z=1;} function _min(uint a,uint b) private pure returns(uint){return a<b?a:b;}
 }
