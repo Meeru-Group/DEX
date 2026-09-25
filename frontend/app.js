@@ -3,7 +3,8 @@ const { chainId, chainName, rpc, explorer, factory, nativeNUMN, nativeRouter, fe
 const FACTORY_ABI = [
   "function createPair(address,address) returns(address)",
   "function getPair(address,address) view returns(address)",
-  "function allPairsLength() view returns(uint256)"
+  "function allPairsLength() view returns(uint256)",
+  "function allPairs(uint256) view returns(address)"
 ];
 
 const ROUTER_ABI = [
@@ -32,6 +33,7 @@ const PAIR_ABI = [
   "function getReserves() view returns(uint112,uint112,uint32)",
   "function totalSupply() view returns(uint256)",
   "function balanceOf(address) view returns(uint256)",
+  "function allowance(address,address) view returns(uint256)",
   "function approve(address,uint256) returns(bool)"
 ];
 
@@ -139,6 +141,8 @@ async function connect() {
 
   await refreshBalances();
   await refreshTokenBalance();
+  await refreshPoolOverview();
+  await loadLiquidityInfo();
   setStatus("Wallet connected to Numen Mainnet.", "ok");
 }
 
@@ -171,10 +175,9 @@ async function refreshTokenBalance() {
     const m = await tokenMeta(token);
     const b = await m.c.balanceOf(user);
     $("tokenBalance").textContent = `${fmt(ethers.formatUnits(b, m.dec), 5)} ${m.symbol}`;
-    $("tokenSymbol").textContent = m.symbol;
-    $("tokenName").textContent = m.name;
-    $("tokenDecimals").textContent = `${m.dec} decimals`;
-    $("sellTokenSymbol").textContent = m.symbol;
+    $("tokenName").textContent = `${m.name} · ${m.dec} decimals`;
+    $("receiveSymbol").textContent = m.symbol;
+    if (swapMode === "sell") $("paySymbol").textContent = m.symbol;
   } catch {
     $("tokenBalance").textContent = "—";
   }
@@ -207,8 +210,84 @@ async function readPool(token) {
   };
 }
 
+async function renderPoolList() {
+  const list = $("poolList");
+  if (!list || !provider) return;
+
+  list.innerHTML = `<div class="pool-empty">Loading live pools…</div>`;
+
+  try {
+    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+    const total = Number(await f.allPairsLength());
+    if (!total) {
+      list.innerHTML = `<div class="pool-empty"><b>No pools yet</b><span>Create the first NUMN / ERC-20 pool above.</span></div>`;
+      return;
+    }
+
+    const count = Math.min(total, 50);
+    const rows = [];
+    for (let i = 0; i < count; i++) {
+      const pairAddress = await f.allPairs(i);
+      const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
+      const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
+      const tokenAddress = t0.toLowerCase() === nativeNUMN.toLowerCase() ? t1 : t0;
+      const tokenIs0 = t0.toLowerCase() === tokenAddress.toLowerCase();
+      const tokenReserve = tokenIs0 ? reserves[0] : reserves[1];
+      const numNReserve = tokenIs0 ? reserves[1] : reserves[0];
+      let symbol = "TOKEN";
+      let decimals = 18;
+      try {
+        const m = await tokenMeta(tokenAddress);
+        symbol = m.symbol;
+        decimals = m.dec;
+      } catch {}
+      const price = tokenReserve > 0n
+        ? fmt(ethers.formatEther(numNReserve * 10n ** BigInt(decimals) / tokenReserve), 8)
+        : "—";
+      rows.push(`
+        <button class="pool-row" data-token="${tokenAddress}">
+          <span><b>NUMN / ${symbol}</b><small>${shortAddr(pairAddress)}</small></span>
+          <span><b>${fmt(ethers.formatEther(numNReserve), 4)} NUMN</b><small>${price} NUMN / ${symbol}</small></span>
+        </button>`);
+    }
+
+    list.innerHTML = rows.join("");
+    list.querySelectorAll(".pool-row").forEach(row => {
+      row.addEventListener("click", () => {
+        const token = row.dataset.token;
+        $("poolToken").value = token;
+        renderPool(token);
+        document.querySelector('[data-view="poolsView"]')?.click();
+      });
+    });
+
+    if (total > count) {
+      list.insertAdjacentHTML("beforeend", `<div class="pool-more">Showing first ${count} of ${total} pools.</div>`);
+    }
+  } catch (e) {
+    list.innerHTML = `<div class="pool-empty">Could not load pools: ${e.shortMessage || e.message}</div>`;
+  }
+}
+
+async function refreshPoolOverview() {
+  if (!provider) return;
+  try {
+    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+    const total = await f.allPairsLength();
+    const el = $("poolCount");
+    if (el) el.textContent = `${total.toString()} pool${total === 1n ? "" : "s"}`;
+    await renderPoolList();
+  } catch (e) {
+    const el = $("poolCount");
+    if (el) el.textContent = "Pool data unavailable";
+  }
+}
+
 async function renderPool(token) {
-  if (!provider || !ethers.isAddress(token)) return;
+  if (!provider || !ethers.isAddress(token)) {
+    $("poolCard")?.classList.add("hidden");
+    return;
+  }
   try {
     const p = await readPool(token);
     if (!p) {
@@ -218,7 +297,7 @@ async function renderPool(token) {
     }
 
     $("poolCard").classList.remove("hidden");
-    $("pairAddress").textContent = shortAddr(p.pair);
+    $("pairLink").textContent = shortAddr(p.pair);
     $("pairLink").href = explorerAddress(p.pair);
     $("reserveNumN").textContent = `${fmt(ethers.formatEther(p.numN), 6)} NUMN`;
     $("reserveToken").textContent = `${fmt(ethers.formatUnits(p.tokenReserve, p.decimals), 6)} ${p.symbol}`;
@@ -284,12 +363,12 @@ function setSwapMode(mode) {
     $("payLabel").textContent = "You pay";
     $("paySymbol").textContent = "NUMN";
     $("receiveLabel").textContent = "You receive";
-    $("receiveSymbol").textContent = $("tokenSymbol").textContent || "TOKEN";
+    $("receiveSymbol").textContent = $("receiveSymbol").textContent || "TOKEN";
     $("swapAction").textContent = "Swap NUMN → Token";
     $("amountHint").textContent = "Native NUMN";
   } else {
     $("payLabel").textContent = "You pay";
-    $("paySymbol").textContent = $("sellTokenSymbol").textContent || "TOKEN";
+    $("paySymbol").textContent = $("receiveSymbol").textContent || "TOKEN";
     $("receiveLabel").textContent = "You receive";
     $("receiveSymbol").textContent = "NUMN";
     $("swapAction").textContent = "Swap Token → NUMN";
@@ -381,6 +460,7 @@ async function createPair() {
     setPoolStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
     await tx.wait();
     setPoolStatus("NUMN / token pool created on-chain.", "ok");
+    await refreshPoolOverview();
     await renderPool(token);
   } catch (e) {
     setPoolStatus(e.shortMessage || e.message, "error");
@@ -439,6 +519,7 @@ async function loadLiquidityInfo() {
     const p = await readPool(token);
     if (!p) {
       $("lpBalance").textContent = "No pool";
+      $("pairForRemove").textContent = "—";
       return;
     }
     const pair = new ethers.Contract(p.pair, PAIR_ABI, provider);
@@ -503,6 +584,31 @@ async function init() {
     setStatus("Native NUMN router is not configured.", "error");
   }
 
+  // Read-only provider: Pools/Liquidity can load without connecting a wallet.
+  try {
+    provider = new ethers.JsonRpcProvider(
+      rpc,
+      { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
+      { staticNetwork: true }
+    );
+    await refreshPoolOverview();
+  } catch (e) {
+    setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
+  }
+
+  // Main navigation — this was missing, so Pools/Liquidity tabs never activated.
+  document.querySelectorAll(".navtab").forEach(tab => {
+    tab.addEventListener("click", async () => {
+      document.querySelectorAll(".navtab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+      tab.classList.add("active");
+      const view = $(tab.dataset.view);
+      if (view) view.classList.add("active");
+      if (tab.dataset.view === "poolsView") await refreshPoolOverview();
+      if (tab.dataset.view === "liqView") await loadLiquidityInfo();
+    });
+  });
+
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", () => setSwapMode(b.dataset.mode));
   });
@@ -522,8 +628,13 @@ async function init() {
     await quoteSwap();
   });
   $("slippage").addEventListener("change", quoteSwap);
+  $("poolToken").addEventListener("input", () => renderPool($("poolToken").value.trim()));
   $("poolToken").addEventListener("change", () => renderPool($("poolToken").value.trim()));
-  $("refreshPool").addEventListener("click", () => renderPool($("poolToken").value.trim()));
+  $("refreshPool").addEventListener("click", async () => {
+    await refreshPoolOverview();
+    await renderPool($("poolToken").value.trim());
+  });
+  $("liqToken").addEventListener("input", loadLiquidityInfo);
   $("liqToken").addEventListener("change", loadLiquidityInfo);
   $("loadLiq").addEventListener("click", loadLiquidityInfo);
   $("removeLpMax").addEventListener("click", async () => {
