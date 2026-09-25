@@ -639,11 +639,80 @@ async function assertContractAddress(address, label) {
 }
 
 function cleanRpcError(error) {
-  const msg = error?.shortMessage || error?.reason || error?.message || String(error);
+  const data =
+    error?.data ??
+    error?.info?.error?.data ??
+    error?.error?.data ??
+    error?.cause?.data;
+
+  if (typeof data === "string" && data.startsWith("0x")) {
+    try {
+      const coder = ethers.AbiCoder.defaultAbiCoder();
+      if (data.slice(0, 10).toLowerCase() === "0x08c379a0") {
+        const [reason] = coder.decode(["string"], "0x" + data.slice(10));
+        return reason || "Contract execution reverted.";
+      }
+      if (data.slice(0, 10).toLowerCase() === "0x4e487b71") {
+        const [code] = coder.decode(["uint256"], "0x" + data.slice(10));
+        return `Contract panic (${code.toString()}).`;
+      }
+    } catch {}
+  }
+
+  const msg =
+    error?.shortMessage ||
+    error?.reason ||
+    error?.info?.error?.message ||
+    error?.error?.message ||
+    error?.message ||
+    String(error);
+
   if (/execution reverted/i.test(msg)) {
-    return "Numen Mainnet rejected the contract call. Verify the Factory/Router state and refresh.";
+    return "Contract execution reverted. Run the live liquidity precheck again; no transaction should be sent until it passes.";
   }
   return msg;
+}
+
+function clearLiquidityError() {
+  const el = $("liqStatus");
+  if (!el) return;
+  if (/revert|error|failed|insufficient|invalid|must be greater|enter /i.test(el.textContent || "")) {
+    setLiqStatus("");
+  }
+}
+
+async function validateLiquidityInputs() {
+  const token = $("liqToken").value.trim();
+  const numNText = $("liqNumN").value.trim();
+  const tokenText = $("liqTokenAmount").value.trim();
+
+  if (!ethers.isAddress(token)) throw new Error("Enter the complete ERC-20 token contract address.");
+  if (!numNText || !tokenText) throw new Error("Enter both NUMN and token amounts.");
+
+  let rawNumN;
+  try { rawNumN = ethers.parseEther(numNText); }
+  catch { throw new Error("Invalid NUMN amount."); }
+  if (rawNumN <= 0n) throw new Error("NUMN amount must be greater than 0.");
+
+  const m = await tokenMeta(token);
+  let rawToken;
+  try { rawToken = ethers.parseUnits(tokenText, m.dec); }
+  catch { throw new Error(`Invalid ${m.symbol} amount.`); }
+  if (rawToken <= 0n) throw new Error(`${m.symbol} amount must be greater than 0.`);
+
+  const [nativeBalance, tokenBalance] = await Promise.all([
+    provider.getBalance(user),
+    m.c.balanceOf(user)
+  ]);
+
+  if (nativeBalance < rawNumN) {
+    throw new Error(`Insufficient NUMN balance. Need ${ethers.formatEther(rawNumN)} NUMN, have ${ethers.formatEther(nativeBalance)} NUMN.`);
+  }
+  if (tokenBalance < rawToken) {
+    throw new Error(`Insufficient ${m.symbol} balance. Need ${ethers.formatUnits(rawToken, m.dec)} ${m.symbol}, have ${ethers.formatUnits(tokenBalance, m.dec)} ${m.symbol}.`);
+  }
+
+  return { token, rawNumN, rawToken, meta: m };
 }
 
 // Numen's Frontier RPC can return an abnormally large eth_estimateGas value
@@ -881,74 +950,62 @@ async function addLiquidity() {
     requireRouter();
     if (!signer) await connect();
 
-    const token = $("liqToken").value.trim();
-    const numNText = $("liqNumN").value.trim();
-    const tokenText = $("liqTokenAmount").value.trim();
+    const { token, rawNumN, rawToken, meta } = await validateLiquidityInputs();
 
-    if (!ethers.isAddress(token)) {
-      throw new Error("Enter a complete valid ERC-20 token contract address.");
-    }
-    if (!numNText || !tokenText) {
-      throw new Error("Enter NUMN amount and token amount.");
-    }
-
-    const rawNumN = ethers.parseEther(numNText);
-    if (rawNumN <= 0n) throw new Error("NUMN amount must be greater than zero.");
-
-    const m = await tokenMeta(token);
-    const rawToken = ethers.parseUnits(tokenText, m.dec);
-    if (rawToken <= 0n) throw new Error("Token amount must be greater than zero.");
-
-    // IMPORTANT: never submit addLiquidityNUMN while the pair is absent.
     const pair = await ensurePair(token);
+    const pairCode = await provider.getCode(pair);
+    if (!pairCode || pairCode === "0x") {
+      throw new Error(`Pair ${shortAddr(pair)} has no on-chain contract code.`);
+    }
 
     const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
-    const allowance = await tokenC.allowance(user, nativeRouter);
+    let allowance = await tokenC.allowance(user, nativeRouter);
 
     if (allowance < rawToken) {
-      setLiqStatus(`Approve ${m.symbol} for liquidity…`);
-      const a = await tokenC.approve(nativeRouter, rawToken);
-      await a.wait();
+      setLiqStatus(`Approve ${meta.symbol} for the real liquidity transaction…`);
+      const approveTx = await tokenC.approve(nativeRouter, rawToken);
+      const approveReceipt = await approveTx.wait();
+      if (!approveReceipt || (approveReceipt.status !== 1n && approveReceipt.status !== 1)) {
+        throw new Error("Token approval transaction reverted.");
+      }
+      allowance = await tokenC.allowance(user, nativeRouter);
+      if (allowance < rawToken) {
+        throw new Error("Token approval was confirmed but the router allowance is still insufficient.");
+      }
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+    const expiry = deadline();
 
-    // Simulate the exact transaction before asking the wallet to sign it.
     try {
       await router.addLiquidityNUMN.staticCall(
-        token, rawToken, 0, user, deadline(), { value: rawNumN }
+        token, rawToken, 0, user, expiry, { value: rawNumN }
       );
     } catch (e) {
-      throw new Error(
-        `On-chain liquidity precheck failed: ${e.shortMessage || e.reason || e.message}`
-      );
+      throw new Error(`Live liquidity precheck failed: ${cleanRpcError(e)}`);
     }
 
     const gasLimit = await realSafeGasLimit(
       router,
       "addLiquidityNUMN",
-      [token, rawToken, 0, user, deadline()],
+      [token, rawToken, 0, user, expiry],
       { value: rawNumN }
     );
 
-    setLiqStatus(
-      `Pool ${shortAddr(pair)} is live. Live RPC simulation passed. Gas limit: ${gasLimit.toString()}. Confirm liquidity transaction in your wallet…`
-    );
+    setLiqStatus(`Real pair ${shortAddr(pair)} verified. Live simulation passed. Gas limit ${gasLimit.toString()}. Confirm in wallet…`);
 
     const tx = await router.addLiquidityNUMN(
-      token, rawToken, 0, user, deadline(), { value: rawNumN, gasLimit }
+      token, rawToken, 0, user, expiry, { value: rawNumN, gasLimit }
     );
 
-    setLiqStatus(
-      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
-    );
+    setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
 
     const receipt = await tx.wait();
     if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
-      throw new Error("Liquidity transaction reverted.");
+      throw new Error("Liquidity transaction reverted on-chain.");
     }
 
-    setLiqStatus("Liquidity added on-chain.", "ok");
+    setLiqStatus("Liquidity added successfully on-chain.", "ok");
 
     await syncAfterTransaction(receipt.blockNumber);
     await refreshBalances();
@@ -957,7 +1014,7 @@ async function addLiquidity() {
     await renderPool(token);
     await loadLiquidityInfo();
   } catch (e) {
-    setLiqStatus(e.shortMessage || e.message, "error");
+    setLiqStatus(cleanRpcError(e), "error");
   }
 }
 
@@ -1155,7 +1212,9 @@ async function init() {
     await refreshPoolOverview();
     await renderPool($("poolToken").value.trim());
   });
-  $("liqToken").addEventListener("input", loadLiquidityInfo);
+  $("liqToken").addEventListener("input", async () => { clearLiquidityError(); await loadLiquidityInfo(); });
+  $("liqNumN").addEventListener("input", clearLiquidityError);
+  $("liqTokenAmount").addEventListener("input", clearLiquidityError);
   $("liqToken").addEventListener("change", loadLiquidityInfo);
   $("loadLiq").addEventListener("click", loadLiquidityInfo);
   $("removeLpMax").addEventListener("click", async () => {
