@@ -1,103 +1,92 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import "./IERC20.sol";
+import "./WNUMN.sol";
 
-interface IERC20R {
-    function balanceOf(address) external view returns(uint256);
-    function transfer(address,uint256) external returns(bool);
-    function transferFrom(address,address,uint256) external returns(bool);
-    function approve(address,uint256) external returns(bool);
-}
-
-interface IFactoryR {
-    function getPair(address,address) external view returns(address);
-    function createPair(address,address) external returns(address);
-}
-
-interface IPairR {
-    function token0() external view returns(address);
-    function token1() external view returns(address);
-    function reserve0() external view returns(uint256);
-    function reserve1() external view returns(uint256);
-    function mint(address) external returns(uint256);
-    function burn(address) external returns(uint256,uint256);
-    function swap(uint256,uint256,address) external;
-    function transferFrom(address,address,uint256) external returns(bool);
-}
+interface IFactory{function getPair(address,address)external view returns(address);function createPair(address,address)external returns(address);}
+interface IPair{function token0()external view returns(address);function reserve0()external view returns(uint);function reserve1()external view returns(uint);function mint(address)external returns(uint);function burn(address)external returns(uint,uint);function swap(uint,uint,address)external;function transferFrom(address,address,uint)external returns(bool);}
 
 contract DEXRouter {
     address public immutable factory;
+    address public immutable wnum;
     address public immutable feeRecipient;
-    uint256 public constant PLATFORM_FEE_BPS = 5; // 0.05%
-    uint256 public constant AMM_FEE_BPS = 30;     // 0.30%
+    uint public constant PLATFORM_FEE_BPS=5;
+    uint public constant LP_FEE_BPS=30;
 
-    constructor(address _factory,address _feeRecipient){
-        require(_factory!=address(0) && _feeRecipient!=address(0),"ADDR");
-        factory=_factory;
-        feeRecipient=_feeRecipient;
+    constructor(address f,address w,address r){require(f!=address(0)&&w!=address(0)&&r!=address(0),"ADDR");factory=f;wnum=w;feeRecipient=r;}
+
+    receive() external payable { revert("USE_SWAP_NATIVE"); }
+
+    function getAmountOut(uint amountIn,uint reserveIn,uint reserveOut) public pure returns(uint){
+        require(amountIn>0&&reserveIn>0&&reserveOut>0,"LIQ");
+        uint x=amountIn*(10000-LP_FEE_BPS);
+        return x*reserveOut/(reserveIn*10000+x);
     }
 
-    function getAmountOut(uint256 amountIn,uint256 reserveIn,uint256 reserveOut) public pure returns(uint256){
-        require(amountIn>0 && reserveIn>0 && reserveOut>0,"LIQ");
-        uint256 amountInWithFee=amountIn*(10000-AMM_FEE_BPS);
-        return (amountInWithFee*reserveOut)/(reserveIn*10000+amountInWithFee);
+    function addLiquidity(address a,address b,uint aa,uint ab) external returns(uint){
+        address p=IFactory(factory).getPair(a,b);if(p==address(0))p=IFactory(factory).createPair(a,b);
+        require(IERC20(a).transferFrom(msg.sender,p,aa),"A");require(IERC20(b).transferFrom(msg.sender,p,ab),"B");
+        return IPair(p).mint(msg.sender);
     }
 
-    function getAmountOutAfterPlatformFee(uint256 gross,uint256 reserveIn,uint256 reserveOut) public pure returns(uint256){
-        uint256 platformFee=gross*PLATFORM_FEE_BPS/10000;
-        return getAmountOut(gross-platformFee,reserveIn,reserveOut);
+    function addLiquidityNative(address token,uint tokenAmount) external payable returns(uint){
+        require(token!=wnum,"TOKEN");
+        WNUMN(payable(wnum)).deposit{value:msg.value}();
+        require(IERC20(wnum).transferFrom(address(this),IFactory(factory).getPair(token,wnum),msg.value),"PAIR");
+        revert("CREATE_PAIR_FIRST");
     }
 
-    function _sort(address a,address b) internal pure returns(address,address){return a<b?(a,b):(b,a);}
-
-    function addLiquidity(address tokenA,address tokenB,uint256 amountA,uint256 amountB) external returns(uint256 liquidity){
-        address pair=IFactoryR(factory).getPair(tokenA,tokenB);
-        if(pair==address(0)) pair=IFactoryR(factory).createPair(tokenA,tokenB);
-        require(IERC20R(tokenA).transferFrom(msg.sender,pair,amountA),"A");
-        require(IERC20R(tokenB).transferFrom(msg.sender,pair,amountB),"B");
-        liquidity=IPairR(pair).mint(msg.sender);
-    }
-
-    function removeLiquidity(address tokenA,address tokenB,uint256 liquidity) external returns(uint256 amountA,uint256 amountB){
-        address pair=IFactoryR(factory).getPair(tokenA,tokenB);
-        require(pair!=address(0),"PAIR");
-        require(IPairR(pair).transferFrom(msg.sender,pair,liquidity),"LP");
-        (uint256 a0,uint256 a1)=IPairR(pair).burn(msg.sender);
-        (address t0,)=_sort(tokenA,tokenB);
-        if(tokenA==t0){amountA=a0; amountB=a1;} else {amountA=a1; amountB=a0;}
-    }
-
-    function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,address[] calldata path,address to) external returns(uint256 amountOut){
+    function swapExactTokensForTokens(uint amountIn,uint minOut,address[] calldata path,address to) external returns(uint out){
         require(path.length>=2,"PATH");
-        uint256 platformFee=amountIn*PLATFORM_FEE_BPS/10000;
-        uint256 net=amountIn-platformFee;
-        require(IERC20R(path[0]).transferFrom(msg.sender,feeRecipient,platformFee),"FEE");
-        require(IERC20R(path[0]).transferFrom(msg.sender,address(this),net),"IN");
+        uint fee=amountIn*PLATFORM_FEE_BPS/10000;uint net=amountIn-fee;
+        require(IERC20(path[0]).transferFrom(msg.sender,feeRecipient,fee),"FEE");
+        require(IERC20(path[0]).transferFrom(msg.sender,address(this),net),"IN");
+        uint[] memory am=new uint[](path.length);am[0]=net;
+        for(uint i=0;i<path.length-1;i++){
+            address p=IFactory(factory).getPair(path[i],path[i+1]);require(p!=address(0),"PAIR");
+            (uint rin,uint rout)=_res(p,path[i]);
+            am[i+1]=getAmountOut(am[i],rin,rout);require(am[i+1]>0,"OUT");
+            require(IERC20(path[i]).transfer(p,am[i]),"SEND");
+            address next=i+1==path.length-1?to:IFactory(factory).getPair(path[i+1],path[i+2]);
+            uint t0=uint160(IPair(p).token0());
+            if(uint160(path[i])==t0)IPair(p).swap(0,am[i+1],next);else IPair(p).swap(am[i+1],0,next);
+        }
+        out=am[am.length-1];require(out>=minOut,"SLIP");
+    }
 
-        uint256[] memory amounts=new uint256[](path.length);
-        amounts[0]=net;
-        for(uint256 i=0;i<path.length-1;i++){
-            address pair=IFactoryR(factory).getPair(path[i],path[i+1]);
-            require(pair!=address(0),"PAIR");
-            uint256 rIn; uint256 rOut;
-            address t0=IPairR(pair).token0();
-            if(path[i]==t0){rIn=IPairR(pair).reserve0();rOut=IPairR(pair).reserve1();}
-            else {rIn=IPairR(pair).reserve1();rOut=IPairR(pair).reserve0();}
-            amounts[i+1]=getAmountOut(amounts[i],rIn,rOut);
-            require(amounts[i+1]>0,"OUT");
-            if(i==0) require(IERC20R(path[i]).transfer(pair,amounts[i]),"SEND");
-            else require(IERC20R(path[i]).transfer(pair,amounts[i]),"SEND");
-        }
-        amountOut=amounts[amounts.length-1];
-        require(amountOut>=amountOutMin,"SLIP");
-        // Execute hops backwards from the first pair by using recipient chaining.
-        for(uint256 i=0;i<path.length-1;i++){
-            address pair=IFactoryR(factory).getPair(path[i],path[i+1]);
-            address nextTo=(i+1==path.length-1)?to:IFactoryR(factory).getPair(path[i+1],path[i+2]);
-            uint256 r0=IPairR(pair).reserve0(); uint256 r1=IPairR(pair).reserve1();
-            address t0=IPairR(pair).token0();
-            uint256 out=amounts[i+1];
-            if(path[i]==t0) IPairR(pair).swap(0,out,nextTo);
-            else IPairR(pair).swap(out,0,nextTo);
-        }
+    function swapExactNativeForTokens(uint minOut,address token,address to) external payable returns(uint out){
+        require(msg.value>0,"VALUE");
+        uint fee=msg.value*PLATFORM_FEE_BPS/10000;
+        (bool fk,)=feeRecipient.call{value:fee}("");require(fk,"FEE");
+        WNUMN(payable(wnum)).deposit{value:msg.value-fee}();
+        out=_swapFromWNUMN(msg.value-fee,minOut,token,to);
+    }
+
+    function swapExactTokensForNative(uint amountIn,uint minOut,address token,address to) external returns(uint out){
+        uint fee=amountIn*PLATFORM_FEE_BPS/10000;uint net=amountIn-fee;
+        require(IERC20(token).transferFrom(msg.sender,feeRecipient,fee),"FEE");
+        require(IERC20(token).transferFrom(msg.sender,address(this),net),"IN");
+        out=_swapToWNUMN(net,minOut,token,address(this));
+        WNUMN(payable(wnum)).withdraw(out);
+        (bool ok,)=to.call{value:out}("");require(ok,"NATIVE");
+    }
+
+    function _swapFromWNUMN(uint amount,uint minOut,address token,address to) internal returns(uint out){
+        address p=IFactory(factory).getPair(wnum,token);require(p!=address(0),"PAIR");
+        require(IERC20(wnum).transfer(p,amount),"SEND");
+        (uint rin,uint rout)=_res(p,wnum);out=getAmountOut(amount,rin,rout);require(out>=minOut,"SLIP");
+        if(IPair(p).token0()==wnum)IPair(p).swap(0,out,to);else IPair(p).swap(out,0,to);
+    }
+
+    function _swapToWNUMN(uint amount,uint minOut,address token,address to) internal returns(uint out){
+        address p=IFactory(factory).getPair(token,wnum);require(p!=address(0),"PAIR");
+        require(IERC20(token).transfer(p,amount),"SEND");
+        (uint rin,uint rout)=_res(p,token);out=getAmountOut(amount,rin,rout);require(out>=minOut,"SLIP");
+        if(IPair(p).token0()==token)IPair(p).swap(0,out,to);else IPair(p).swap(out,0,to);
+    }
+
+    function _res(address p,address input) internal view returns(uint rin,uint rout){
+        address t0=IPair(p).token0();uint r0=IPair(p).reserve0();uint r1=IPair(p).reserve1();
+        if(input==t0)return(r0,r1);return(r1,r0);
     }
 }
