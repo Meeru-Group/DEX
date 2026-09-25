@@ -14,11 +14,12 @@
   "deploymentTx": "0xe149cc22981156bb2df786235b00024e503bf365691eeefb4c177691376d5aaa",
   "deploymentBlock": 101794,
   "routerCodeBytes": 8643,
-  "verification": "Deployment receipt succeeded and on-chain factory/nativeNUMN/wnumN/feeRecipient values matched the configured addresses in the user's deployment output.",
+  "verification": "Deployment receipt/code verification was recorded by the local deployment workflow included with the project; this package does not independently re-query the live RPC.",
   "status": "deployed-and-verified-by-local-deployment-script",
   "notes": [
-    "The router address above replaces the older single-native router for this frontend.",
-    "The repository source is aligned to the intended four-argument dual Native NUMN/WNUMN router interface; source-code identity to the deployed bytecode has not been independently verified.",
-    "The custom AMM/router contracts are not independently audited. Use controlled amounts and perform end-to-end tests before meaningful liquidity."
+    "The router address is the project's configured dual Native NUMN/WNUMN router.",
+    "The repository Solidity source is now aligned to the intended four-argument dual-router interface.",
+    "Source-code identity to deployed bytecode is not independently verified by this package.",
+    "The custom AMM/router contracts are not independently audited."
   ]
 }
