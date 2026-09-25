@@ -10,7 +10,7 @@
   "feeRecipient": "0x0db8300836bd652c361c4158a8e69167cf33571f",
   "nativeRouter": {
     "address": "",
-    "status": "NOT_DEPLOYED_IN_THIS_PACKAGE"
+    "status": "NOT_DEPLOYED \u2014 requires wallet-signed Mainnet transaction"
   },
   "design": "Native NUMN ERC-20 interface; no WNUMN wrapper"
 }
