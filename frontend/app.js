@@ -9,21 +9,13 @@ const FACTORY_ABI = [
 ];
 
 const ROUTER_ABI = [
-  "function factory() view returns(address)",
-  "function nativeNUMN() view returns(address)",
-  "function wnumN() view returns(address)",
-  "function feeRecipient() view returns(address)",
-  "function getNativePair(address) view returns(address)",
-  "function getWNUMNPair(address) view returns(address)",
+  "function createPair(address) returns(address)",
+  "function getPair(address) view returns(address)",
   "function quote(uint256,address,address) view returns(uint256)",
   "function addLiquidityNUMN(address,uint256,uint256,address,uint256) payable returns(uint256)",
-  "function addLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256)",
   "function removeLiquidityNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
-  "function removeLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
   "function swapExactNUMNForTokens(uint256,address,address,uint256) payable returns(uint256)",
-  "function swapExactWNUMNForTokens(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
-  "function swapExactTokensForWNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)"
 ];
 
@@ -65,12 +57,27 @@ function announceWalletProvider(event) {
 
 if (typeof window !== "undefined") {
   window.addEventListener("eip6963:announceProvider", announceWalletProvider);
+  // Wallets may announce asynchronously, especially on mobile browsers.
   window.dispatchEvent(new Event("eip6963:requestProvider"));
+  setTimeout(() => window.dispatchEvent(new Event("eip6963:requestProvider")), 250);
+}
+
+async function getInjectedProviderAsync() {
+  const existing = getInjectedProvider();
+  if (existing) return existing;
+
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new Event("eip6963:requestProvider"));
+    await new Promise(resolve => setTimeout(resolve, 350));
+  }
+
+  return getInjectedProvider();
 }
 
 function getInjectedProvider() {
   if (injectedProvider) return injectedProvider;
 
+  // Prefer EIP-6963 announced providers. This is the modern wallet discovery path.
   if (discoveredWallets.length) {
     const preferred = discoveredWallets.find(x =>
       /brave|metamask/i.test(`${x.info?.name || ""} ${x.info?.rdns || ""}`)
@@ -79,12 +86,19 @@ function getInjectedProvider() {
     return injectedProvider;
   }
 
-  if (window.ethereum) {
-    if (Array.isArray(window.ethereum.providers) && window.ethereum.providers.length) {
-      const preferred = window.ethereum.providers.find(p =>
-        /brave|metamask/i.test(`${p?.providerInfo?.name || ""} ${p?.providerInfo?.rdns || ""}`)
+  // Some mobile wallet browsers inject window.ethereum without EIP-6963.
+  if (typeof window !== "undefined" && window.ethereum) {
+    const providers = Array.isArray(window.ethereum.providers)
+      ? window.ethereum.providers
+      : [];
+
+    if (providers.length) {
+      const preferred = providers.find(p =>
+        /brave|metamask/i.test(
+          `${p?.providerInfo?.name || p?.name || ""} ${p?.providerInfo?.rdns || ""}`
+        )
       );
-      injectedProvider = preferred || window.ethereum.providers[0];
+      injectedProvider = preferred || providers[0];
     } else {
       injectedProvider = window.ethereum;
     }
@@ -171,25 +185,30 @@ function fmt(value, decimals = 4) {
 }
 
 async function connect() {
-  const eth = getInjectedProvider();
+  if (typeof ethers === "undefined") {
+    throw new Error("Ethers library failed to load. Refresh the page and try again.");
+  }
 
-  if (!eth) {
+  const eth = await getInjectedProviderAsync();
+
+  if (!eth || typeof eth.request !== "function") {
     throw new Error(
-      "No wallet provider detected. Open dex.meerugroup.in in Brave Wallet/MetaMask wallet browser, or enable the wallet's dApp provider."
+      "No compatible wallet provider detected. Open this DEX inside Brave Wallet/MetaMask browser, or enable the wallet's dApp provider."
     );
   }
 
   injectedProvider = eth;
-  const wallet = new ethers.BrowserProvider(eth, "any");
 
   try {
-    // Explicitly request accounts so the wallet popup opens.
+    // Always request accounts from the actual injected provider.
     await eth.request({ method: "eth_requestAccounts" });
   } catch (e) {
     throw new Error(walletErrorMessage(e));
   }
 
-  provider = wallet;
+  // Create a fresh BrowserProvider after account approval.
+  provider = new ethers.BrowserProvider(eth, "any");
+
   let network = await provider.getNetwork();
 
   if (Number(network.chainId) !== chainId) {
@@ -199,8 +218,9 @@ async function connect() {
         params: [{ chainId: "0x" + chainId.toString(16) }]
       });
     } catch (e) {
-      // 4902 means the chain is not yet configured in the wallet.
-      if (e?.code === 4902 || e?.data?.originalError?.code === 4902) {
+      const switchCode = e?.code ?? e?.data?.originalError?.code;
+
+      if (switchCode === 4902) {
         try {
           await eth.request({
             method: "wallet_addEthereumChain",
@@ -231,6 +251,8 @@ async function connect() {
       }
     }
 
+    // Recreate provider after wallet network change so ethers reads the new chain.
+    provider = new ethers.BrowserProvider(eth, "any");
     network = await provider.getNetwork();
   }
 
@@ -245,6 +267,10 @@ async function connect() {
     user = await signer.getAddress();
   } catch (e) {
     throw new Error(walletErrorMessage(e));
+  }
+
+  if (!ethers.isAddress(user)) {
+    throw new Error("Wallet returned an invalid account address.");
   }
 
   $("connect").textContent = shortAddr(user);
@@ -429,7 +455,7 @@ async function renderPool(token) {
     $("reserveNumN").textContent = `${fmt(ethers.formatEther(p.numN), 6)} NUMN`;
     $("reserveToken").textContent = `${fmt(ethers.formatUnits(p.tokenReserve, p.decimals), 6)} ${p.symbol}`;
     $("lpSupply").textContent = fmt(ethers.formatEther(p.lpSupply), 6);
-    $("poolPrice").textContent = p.numN > 0n && p.tokenReserve > 0n
+    $("poolPrice").textContent = p.numN > 0n
       ? `${fmt(ethers.formatEther(p.numN * 10n ** BigInt(p.decimals) / p.tokenReserve), 8)} NUMN / ${p.symbol}`
       : "—";
     setPoolStatus("Live on-chain pool data.", "ok");
@@ -606,11 +632,11 @@ async function ensurePair(token) {
 }
 
 async function createPairForLiquidity(token) {
-  const factoryContract = new ethers.Contract(factory, FACTORY_ABI, signer);
+  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
 
-  setLiqStatus("No pool exists yet. Confirm real Factory pool creation in your wallet…");
+  setLiqStatus("No pool exists yet. Confirm real pool creation in your wallet…");
 
-  const tx = await factoryContract.createPair(nativeNUMN, token);
+  const tx = await router.createPair(token);
   setLiqStatus(
     `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
   );
@@ -623,7 +649,7 @@ async function createPairForLiquidity(token) {
   let pair = null;
   for (const log of receipt.logs || []) {
     try {
-      const parsed = factoryContract.interface.parseLog(log);
+      const parsed = router.interface.parseLog(log);
       if (parsed && parsed.name === "PairCreated") {
         pair = parsed.args.pair;
         break;
@@ -638,7 +664,7 @@ async function createPairForLiquidity(token) {
   }
 
   if (!pair || pair === ethers.ZeroAddress) {
-    throw new Error("Pool creation was confirmed, but the Factory returned no pair address.");
+    throw new Error("Pool creation confirmed but no pair was returned by the Factory.");
   }
 
   recentPairs.set(token.toLowerCase(), pair);
@@ -674,11 +700,11 @@ async function createPair() {
       return existing;
     }
 
-    const factorySigner = new ethers.Contract(factory, FACTORY_ABI, signer);
+    const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
 
-    setPoolStatus("Confirm real Factory pool creation in your wallet…");
+    setPoolStatus("Confirm pool creation in your wallet…");
 
-    const tx = await factorySigner.createPair(nativeNUMN, token);
+    const tx = await router.createPair(token);
 
     setPoolStatus(
       `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
@@ -690,11 +716,11 @@ async function createPair() {
       throw new Error("Pool creation transaction reverted.");
     }
 
-    // Prefer the Factory's canonical PairCreated event from the actual receipt.
+    // Prefer the router's PairCreated event from the actual receipt.
     let pairAddress = null;
     for (const log of receipt.logs || []) {
       try {
-        const parsed = factorySigner.interface.parseLog(log);
+        const parsed = router.interface.parseLog(log);
         if (parsed && parsed.name === "PairCreated") {
           pairAddress = parsed.args.pair;
           break;
@@ -945,40 +971,11 @@ async function removeLiquidity() {
   }
 }
 
-async function verifyRouterConfiguration() {
-  if (!provider) throw new Error("RPC provider is not ready.");
-  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
-  const [onchainFactory, onchainNative, onchainWnum, onchainFee] = await Promise.all([
-    router.factory(),
-    router.nativeNUMN(),
-    router.wnumN(),
-    router.feeRecipient()
-  ]);
-
-  const checks = [
-    ["factory", onchainFactory, factory],
-    ["native NUMN", onchainNative, nativeNUMN],
-    ["WNUMN", onchainWnum, wnumN],
-    ["fee recipient", onchainFee, feeRecipient]
-  ];
-
-  for (const [name, actual, expected] of checks) {
-    if (actual.toLowerCase() !== expected.toLowerCase()) {
-      throw new Error(`Router ${name} mismatch. On-chain: ${actual}; configured: ${expected}`);
-    }
-  }
-
-  return true;
-}
-
 async function init() {
   $("routerAddress").textContent = shortAddr(nativeRouter);
   $("routerLink").href = explorerAddress(nativeRouter);
-  $("routerFooter").href = explorerAddress(nativeRouter);
   $("factoryLink").href = explorerAddress(factory);
   $("feeLink").href = explorerAddress(feeRecipient);
-  $("wnumLink").textContent = shortAddr(wnumN);
-  $("wnumLink").href = explorerAddress(wnumN);
   $("networkBadge").textContent = `${chainName} • ${chainId}`;
 
   if (!routerReady()) {
@@ -992,7 +989,6 @@ async function init() {
       { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
       { staticNetwork: true, batchMaxCount: 1 }
     );
-    await verifyRouterConfiguration();
     await refreshPoolOverview();
   } catch (e) {
     setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
@@ -1071,7 +1067,7 @@ async function init() {
     } catch {}
   });
 
-  const eth = getInjectedProvider();
+  const eth = await getInjectedProviderAsync();
   if (eth?.on) {
     eth.on("accountsChanged", async (accounts) => {
       if (!accounts || !accounts.length) {

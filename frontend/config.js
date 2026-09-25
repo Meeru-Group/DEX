@@ -5,7 +5,6 @@ window.DEX_CONFIG = {
   explorer: "https://explorer.numen-network.org",
   factory: "0x1125b46b31122cf5b99dfeb4575022df5b0f89b8",
   nativeNUMN: "0x0000000000000000000000000000000000000802",
-  wnumN: "0x2c1be029955c71e07064fdba793609d719b218ce",
   nativeRouter: "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5",
   feeRecipient: "0x0db8300836bd652c361c4158a8e69167cf33571f",
   platformFeeBps: 5,
