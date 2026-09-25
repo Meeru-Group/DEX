@@ -1,1 +1,1 @@
-{"name":"numen-native-evm-dex","private":true,"scripts":{"compile":"hardhat compile","deploy:numen":"hardhat run scripts/deploy.js --network numen"},"devDependencies":{"@nomicfoundation/hardhat-toolbox":"^5.0.0","dotenv":"^16.4.5","hardhat":"^2.22.17"}}
+{"name":"numen-worldclass-3d-dex","private":true,"scripts":{"compile":"hardhat compile","deploy:numen":"hardhat run scripts/deploy.js --network numen"},"devDependencies":{"@nomicfoundation/hardhat-toolbox":"^5.0.0","dotenv":"^16.4.5","hardhat":"^2.22.17"}}
