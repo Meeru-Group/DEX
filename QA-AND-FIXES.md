@@ -1,56 +1,61 @@
-# WTMR DEX — QA and Fixes
+# Numen DEX — Pools/Liquidity Fix & QA
 
-## Scope
+## Real Mainnet configuration
 
-This revision addresses the supplied mobile-wallet screenshot showing a **18.06 NUMN network-fee request** and the earlier pool/liquidity integration errors.
+- Network: Numen Mainnet
+- Chain ID: 32026
+- Native NUMN ERC-20 interface: `0x0000000000000000000000000000000000000802`
+- Factory: `0x1125b46b31122cf5b99dfeb4575022df5b0f89b8`
+- Native Router: `0x6b1f4f97dca2909cac79564f7a9625c6427676db`
+- Deployment TX: `0x67713c9d63d49f61472ca200ebc0132d98b21c4db201ed8c54380dcf4de1cefb`
+- Deployment block: `100929`
+- Deployment gas used: `1385090`
 
-## Root causes found in the project
+## Bugs identified and fixed
 
-1. **Frontend/router interface mismatch**
-   The frontend was using the dual-router ABI while the repository's `NumenNativeRouter.sol` was still the older single-native source. The configured deployment manifest referred to a dual router. The repository is now internally aligned to the dual interface.
+### 1. Pools / Liquidity tabs did not switch
+The HTML had the three navigation buttons, but `app.js` did not register any `.navtab` click handler. Only the Swap view therefore remained active.
 
-2. **Unsafe automatic gas handling**
-   Contract writes were sent through ethers without an application-level gas-estimate guard. A bad or abnormal RPC estimate could therefore be forwarded to the mobile wallet and produce an excessive fee prompt.
+**Fix:** Added real tab navigation that toggles `.active` on the buttons and views and refreshes the relevant on-chain data.
 
-3. **Insufficient preflight validation**
-   The frontend did not verify the live router's immutable configuration before writes.
+### 2. App initialization could crash immediately
+`app.js` referenced DOM IDs that were not present in `index.html`: `routerAddress`, `tokenSymbol`, `sellTokenSymbol`, `tokenDecimals`, and `pairAddress`.
 
-4. **Pool receipt parsing**
-   Pool creation relied too heavily on a later factory read. The frontend now prefers the confirmed transaction receipt and falls back to the factory.
+**Fix:** Removed invalid token DOM references, added the router address element, and corrected pair rendering to use the existing pair link element.
 
-## Gas safety implementation
+### 3. LP allowance ABI was missing
+Liquidity removal called `pair.allowance(...)`, but `PAIR_ABI` did not contain the `allowance` function. The old `.catch(() => 0n)` masked this and forced an unnecessary approval flow every time.
 
-For each write:
+**Fix:** Added `allowance(address,address)` to the LP pair ABI.
 
-1. Populate the exact transaction.
-2. Run `eth_estimateGas`.
-3. Reject invalid/failed estimates.
-4. Add 12% buffer + 12,000 gas.
-5. Reject gas limits above 4,000,000.
-6. Read and require the current RPC gas price.
-7. Reject estimated total fee above 3 NUMN.
-8. Only then send the transaction to the wallet.
+### 4. Pools required wallet connection for read-only data
+The original app only created an EVM provider after wallet connection.
 
-This is intentionally a safety guard, not a claim about Numen's protocol-wide gas price.
+**Fix:** Added a read-only Numen JSON-RPC provider during initialization. Pool count and pool data can now be read without connecting a wallet; signing is still required for writes.
 
-## Wallet behavior
+### 5. Pool discovery was token-address-only
+The original Pools page did not show existing pairs unless a token address was entered.
 
-The DEX cannot control the wallet's UI after a transaction is handed to it. The important fix is that the DEX now refuses to hand off an obviously unsafe request.
+**Fix:** Added live enumeration through `allPairsLength()` + `allPairs(index)` and a clickable pool list (capped at 50 rows per refresh for browser performance).
 
-If the wallet still displays an excessive fee after these checks, do not confirm it. Capture the DEX's displayed estimate and the wallet's Advanced Details; those values can then be compared.
+### 6. Pool refresh behavior
+**Fix:** Added live input refresh, explicit refresh button behavior, pool-count refresh, and automatic refresh after pair creation.
 
-## Static checks performed
+### 7. Liquidity position refresh
+**Fix:** Liquidity position data now refreshes when entering the token, when opening the Liquidity tab, after adding/removing liquidity, and through the refresh button.
 
-- `node --check frontend/app.js` — PASS
-- `node --check scripts/deploy-native-router.js` — PASS
-- `node --check hardhat.config.js` — PASS
-- No private key or seed phrase added.
-- No mock transaction or fake balance logic added.
+## Static QA performed
 
-A Solidity compiler was not available in this build environment, so the updated Solidity reference source was not locally compiled here. Compile it with the project's Hardhat toolchain before deploying any new router.
+- JavaScript syntax check: PASS (`node --check frontend/app.js`)
+- DOM ID cross-check: PASS (no `$()` references point to missing HTML IDs)
+- Duplicate HTML ID check: PASS
+- Real router address present in frontend config: PASS
+- Real factory address present in frontend config: PASS
+- Numen chain ID: 32026
+- No mock balances or simulated transaction hashes added
 
-## Mainnet caveat
+## Important
 
-This package does not claim that a new router was deployed by this build process. The existing configured router remains the address recorded in `DEPLOYMENT-NATIVE-WNUMN-ROUTER.json`.
+The deployed Native NUMN router is already on Mainnet. This ZIP does **not** redeploy or replace that contract. It fixes the frontend integration around the existing deployed router.
 
-Custom AMM/router code is not independently audited.
+The custom AMM/router contracts are not independently audited. Use controlled amounts until independent contract review and end-to-end wallet testing are completed.

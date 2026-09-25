@@ -1,37 +1,18 @@
-# Numen Mainnet DEX — Deployment Notes
+# Numen Mainnet DEX — Full Package
 
-## Network
+This package contains the DEX source/deployment project plus the confirmed Mainnet deployment manifest.
 
-- Chain ID: `32026`
-- RPC: `https://rpc.numen-network.org`
-- Native NUMN ERC-20 interface: `0x0000000000000000000000000000000000000802`
+## Confirmed Numen Mainnet deployment
+- Chain ID: 32026
+- Factory: `0x1125b46b31122cF5b99DFeb4575022df5b0f89b8`
+- Router: `0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960`
+- Fee recipient: `0x0db8300836bd652c361c4158a8e69167cf33571f`
 
-## Factory
+## Important
+The WNUMN address previously supplied during Router deployment has not been independently verified in this package. Verify its bytecode and interface before using it for live liquidity.
 
-`0x1125b46b31122cf5b99dfeb4575022df5b0f89b8`
+No private key, seed phrase, or wallet secret is included.
 
-## Current project router configuration
+The contracts are custom AMM contracts and have not been independently audited. Do not treat this package as a security guarantee or as proof that every production edge case has been tested.
 
-Dual Native NUMN + WNUMN router:
-
-`0x9159bd24e85f9ab149dcebd6008734ee61d40ba5`
-
-Deployment transaction recorded in the project manifest:
-
-`0xe149cc22981156bb2df786235b00024e503bf365691eeefb4c177691376d5aaa`
-
-Deployment block recorded in the project manifest:
-
-`101794`
-
-The package preserves this address but does not claim an independent third-party verification of the deployed bytecode/source identity.
-
-## Legacy deployments
-
-The repository also contains historical single-native and WNUMN-router deployment records. They are not the frontend's active router configuration.
-
-## Security
-
-No private key or seed phrase is included.
-
-The custom AMM/router contracts have not been independently audited. Do not treat deployment records as a security audit.
+See `DEPLOYMENT-MAINNET.json` for deployment records.
