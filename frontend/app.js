@@ -4,7 +4,8 @@ const FACTORY_ABI = [
   "function createPair(address,address) returns(address)",
   "function getPair(address,address) view returns(address)",
   "function allPairsLength() view returns(uint256)",
-  "function allPairs(uint256) view returns(address)"
+  "function allPairs(uint256) view returns(address)",
+  "event PairCreated(address indexed token0,address indexed token1,address pair,uint256)"
 ];
 
 const ROUTER_ABI = [
@@ -42,6 +43,7 @@ let signer = null;
 let user = null;
 let swapMode = "buy";
 let lastQuote = null;
+const recentPairs = new Map();
 let injectedProvider = null;
 const discoveredWallets = [];
 
@@ -288,15 +290,22 @@ async function refreshTokenBalance() {
 }
 
 async function readPool(token) {
-  if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
-  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
-  const pair = await f.getPair(nativeNUMN, token);
+  if (!ethers.isAddress(token)) {
+    throw new Error("Enter a complete valid ERC-20 token contract address.");
+  }
+
+  const pair = await getLivePair(token);
   if (pair === ethers.ZeroAddress) return null;
 
   const p = new ethers.Contract(pair, PAIR_ABI, provider);
+
   const [t0, t1, reserves, total] = await Promise.all([
-    p.token0(), p.token1(), p.getReserves(), p.totalSupply()
+    p.token0(),
+    p.token1(),
+    p.getReserves(),
+    p.totalSupply()
   ]);
+
   const m = await tokenMeta(token);
   const nativeFirst = t0.toLowerCase() === nativeNUMN.toLowerCase();
   const nativeReserve = nativeFirst ? reserves[0] : reserves[1];
@@ -334,7 +343,13 @@ async function renderPoolList() {
       const pairAddress = await f.allPairs(i);
       const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
       const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
-      const tokenAddress = t0.toLowerCase() === nativeNUMN.toLowerCase() ? t1 : t0;
+      const t0IsNative = t0.toLowerCase() === nativeNUMN.toLowerCase();
+      const t1IsNative = t1.toLowerCase() === nativeNUMN.toLowerCase();
+
+      // This DEX UI lists only NUMN/Token pools.
+      if (!t0IsNative && !t1IsNative) continue;
+
+      const tokenAddress = t0IsNative ? t1 : t0;
       const tokenIs0 = t0.toLowerCase() === tokenAddress.toLowerCase();
       const tokenReserve = tokenIs0 ? reserves[0] : reserves[1];
       const numNReserve = tokenIs0 ? reserves[1] : reserves[0];
@@ -541,33 +556,173 @@ async function executeSwap() {
   }
 }
 
+
+async function syncAfterTransaction(targetBlock = null) {
+  if (!provider) return;
+
+  // Force a fresh latest-block read so post-transaction state is not displayed
+  // from a stale block.
+  for (let i = 0; i < 12; i++) {
+    try {
+      const b = await provider.getBlockNumber();
+      if (targetBlock == null || BigInt(b) >= BigInt(targetBlock)) return;
+    } catch {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+async function getLivePair(token) {
+  if (!ethers.isAddress(token)) return ethers.ZeroAddress;
+
+  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+  let pair = await f.getPair(nativeNUMN, token);
+
+  if (pair !== ethers.ZeroAddress) {
+    recentPairs.set(token.toLowerCase(), pair);
+    return pair;
+  }
+
+  // Transaction-derived address is only used when it came from a confirmed
+  // on-chain PairCreated receipt in this session. It is never invented.
+  return recentPairs.get(token.toLowerCase()) || ethers.ZeroAddress;
+}
+
+async function ensurePair(token) {
+  let pair = await getLivePair(token);
+  if (pair !== ethers.ZeroAddress) return pair;
+
+  // Make Add Liquidity safe: don't send a transaction that is guaranteed to
+  // revert with PAIR. Create the real pair first.
+  pair = await createPairForLiquidity(token);
+  return pair;
+}
+
+async function createPairForLiquidity(token) {
+  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+
+  setLiqStatus("No pool exists yet. Confirm real pool creation in your wallet…");
+
+  const tx = await router.createPair(token);
+  setLiqStatus(
+    `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+  );
+
+  const receipt = await tx.wait();
+  if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
+    throw new Error("Pool creation transaction reverted.");
+  }
+
+  let pair = null;
+  for (const log of receipt.logs || []) {
+    try {
+      const parsed = router.interface.parseLog(log);
+      if (parsed && parsed.name === "PairCreated") {
+        pair = parsed.args.pair;
+        break;
+      }
+    } catch {}
+  }
+
+  if (!pair) {
+    await syncAfterTransaction(receipt.blockNumber);
+    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+    pair = await f.getPair(nativeNUMN, token);
+  }
+
+  if (!pair || pair === ethers.ZeroAddress) {
+    throw new Error("Pool creation confirmed but no pair was returned by the Factory.");
+  }
+
+  recentPairs.set(token.toLowerCase(), pair);
+  await syncAfterTransaction(receipt.blockNumber);
+  return pair;
+}
+
 async function createPair() {
   try {
     requireRouter();
     if (!signer) await connect();
 
     const token = $("poolToken").value.trim() || $("token").value.trim();
-    if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
-    if (token.toLowerCase() === nativeNUMN.toLowerCase()) throw new Error("NUMN itself is the native asset.");
 
-    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
-    const existing = await f.getPair(nativeNUMN, token);
+    if (!ethers.isAddress(token)) {
+      throw new Error("Enter a complete valid ERC-20 token contract address.");
+    }
+
+    if (token.toLowerCase() === nativeNUMN.toLowerCase()) {
+      throw new Error("NUMN itself is the native asset.");
+    }
+
+    const readFactory = new ethers.Contract(factory, FACTORY_ABI, provider);
+    const existing = await readFactory.getPair(nativeNUMN, token);
+
     if (existing !== ethers.ZeroAddress) {
+      recentPairs.set(token.toLowerCase(), existing);
       setPoolStatus(`Pool already exists: ${shortAddr(existing)}`, "ok");
+      $("poolToken").value = token;
+      await syncAfterTransaction();
       await renderPool(token);
-      return;
+      await loadLiquidityInfo();
+      return existing;
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+
     setPoolStatus("Confirm pool creation in your wallet…");
+
     const tx = await router.createPair(token);
-    setPoolStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
-    await tx.wait();
-    setPoolStatus("NUMN / token pool created on-chain.", "ok");
+
+    setPoolStatus(
+      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+    );
+
+    const receipt = await tx.wait();
+
+    if (!receipt || receipt.status !== 1n && receipt.status !== 1) {
+      throw new Error("Pool creation transaction reverted.");
+    }
+
+    // Prefer the router's PairCreated event from the actual receipt.
+    let pairAddress = null;
+    for (const log of receipt.logs || []) {
+      try {
+        const parsed = router.interface.parseLog(log);
+        if (parsed && parsed.name === "PairCreated") {
+          pairAddress = parsed.args.pair;
+          break;
+        }
+      } catch {}
+    }
+
+    // Fallback to the factory state after the confirmed transaction.
+    if (!pairAddress) {
+      await syncAfterTransaction(receipt.blockNumber);
+      pairAddress = await readFactory.getPair(nativeNUMN, token);
+    }
+
+    if (!pairAddress || pairAddress === ethers.ZeroAddress) {
+      throw new Error(
+        "Transaction was confirmed, but the Factory did not return a pair address. Refresh the page and verify the transaction before adding liquidity."
+      );
+    }
+
+    recentPairs.set(token.toLowerCase(), pairAddress);
+    $("poolToken").value = token;
+
+    setPoolStatus(
+      `Pool created on-chain: <a href="${explorerAddress(pairAddress)}" target="_blank" rel="noopener">${shortAddr(pairAddress)}</a>`,
+      "ok"
+    );
+
+    await syncAfterTransaction(receipt.blockNumber);
     await refreshPoolOverview();
     await renderPool(token);
+    await loadLiquidityInfo();
+
+    return pairAddress;
   } catch (e) {
     setPoolStatus(e.shortMessage || e.message, "error");
+    throw e;
   }
 }
 
@@ -579,13 +734,24 @@ async function addLiquidity() {
     const token = $("liqToken").value.trim();
     const numNText = $("liqNumN").value.trim();
     const tokenText = $("liqTokenAmount").value.trim();
-    if (!ethers.isAddress(token) || !numNText || !tokenText) {
-      throw new Error("Enter token, NUMN amount and token amount.");
+
+    if (!ethers.isAddress(token)) {
+      throw new Error("Enter a complete valid ERC-20 token contract address.");
     }
+    if (!numNText || !tokenText) {
+      throw new Error("Enter NUMN amount and token amount.");
+    }
+
+    const rawNumN = ethers.parseEther(numNText);
+    if (rawNumN <= 0n) throw new Error("NUMN amount must be greater than zero.");
 
     const m = await tokenMeta(token);
     const rawToken = ethers.parseUnits(tokenText, m.dec);
-    const rawNumN = ethers.parseEther(numNText);
+    if (rawToken <= 0n) throw new Error("Token amount must be greater than zero.");
+
+    // IMPORTANT: never submit addLiquidityNUMN while the pair is absent.
+    const pair = await ensurePair(token);
+
     const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
     const allowance = await tokenC.allowance(user, nativeRouter);
 
@@ -596,17 +762,41 @@ async function addLiquidity() {
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
-    setLiqStatus("Confirm liquidity transaction in your wallet…");
+
+    // Simulate the exact transaction before asking the wallet to sign it.
+    try {
+      await router.addLiquidityNUMN.staticCall(
+        token, rawToken, 0, user, deadline(), { value: rawNumN }
+      );
+    } catch (e) {
+      throw new Error(
+        `On-chain liquidity precheck failed: ${e.shortMessage || e.reason || e.message}`
+      );
+    }
+
+    setLiqStatus(
+      `Pool ${shortAddr(pair)} is live. Confirm liquidity transaction in your wallet…`
+    );
 
     const tx = await router.addLiquidityNUMN(
       token, rawToken, 0, user, deadline(), { value: rawNumN }
     );
 
-    setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
-    await tx.wait();
+    setLiqStatus(
+      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+    );
+
+    const receipt = await tx.wait();
+    if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
+      throw new Error("Liquidity transaction reverted.");
+    }
+
     setLiqStatus("Liquidity added on-chain.", "ok");
 
+    await syncAfterTransaction(receipt.blockNumber);
     await refreshBalances();
+    await refreshTokenBalance();
+    await refreshPoolOverview();
     await renderPool(token);
     await loadLiquidityInfo();
   } catch (e) {
@@ -615,23 +805,56 @@ async function addLiquidity() {
 }
 
 async function loadLiquidityInfo() {
-  if (!provider || !user) return;
+  if (!provider || !user) {
+    $("lpBalance").textContent = "Connect wallet";
+    $("pairForRemove").textContent = "—";
+    return;
+  }
+
   const token = $("liqToken").value.trim();
-  if (!ethers.isAddress(token)) return;
+
+  if (!ethers.isAddress(token)) {
+    $("lpBalance").textContent = "Enter token";
+    $("pairForRemove").textContent = "—";
+    return;
+  }
 
   try {
     const p = await readPool(token);
+
     if (!p) {
       $("lpBalance").textContent = "No pool";
       $("pairForRemove").textContent = "—";
       return;
     }
+
     const pair = new ethers.Contract(p.pair, PAIR_ABI, provider);
     const lp = await pair.balanceOf(user);
-    $("lpBalance").textContent = `${fmt(ethers.formatEther(lp), 6)} NLP`;
-    $("pairForRemove").textContent = shortAddr(p.pair);
-  } catch {
-    $("lpBalance").textContent = "—";
+
+    $("lpBalance").textContent =
+      `${fmt(ethers.formatEther(lp), 6)} NLP`;
+
+    $("pairForRemove").textContent =
+      shortAddr(p.pair);
+
+    if (lp === 0n) {
+      setLiqStatus(
+        `Pool exists (${shortAddr(p.pair)}), but this wallet has no LP tokens.`,
+        ""
+      );
+    } else {
+      setLiqStatus(
+        `Live LP position: ${fmt(ethers.formatEther(lp), 6)} NLP.`,
+        "ok"
+      );
+    }
+  } catch (e) {
+    $("lpBalance").textContent = "Read error";
+    $("pairForRemove").textContent = "—";
+    setLiqStatus(
+      e.shortMessage || e.message,
+      "error"
+    );
   }
 }
 
@@ -642,14 +865,30 @@ async function removeLiquidity() {
 
     const token = $("liqToken").value.trim();
     const lpText = $("removeLp").value.trim();
-    if (!ethers.isAddress(token) || !lpText) throw new Error("Enter token and LP amount.");
+
+    if (!ethers.isAddress(token)) {
+      throw new Error("Enter a complete valid ERC-20 token contract address.");
+    }
+    if (!lpText) {
+      throw new Error("Enter LP amount.");
+    }
 
     const p = await readPool(token);
-    if (!p) throw new Error("Pool does not exist.");
+    if (!p) throw new Error("No on-chain pool exists for this token.");
 
     const lpRaw = ethers.parseUnits(lpText, 18);
+    if (lpRaw <= 0n) throw new Error("LP amount must be greater than zero.");
+
     const pair = new ethers.Contract(p.pair, PAIR_ABI, signer);
-    const allowance = await pair.allowance(user, nativeRouter).catch(() => 0n);
+    const currentLp = await pair.balanceOf(user);
+
+    if (currentLp < lpRaw) {
+      throw new Error(
+        `Insufficient LP balance. Your wallet has ${ethers.formatEther(currentLp)} NLP.`
+      );
+    }
+
+    const allowance = await pair.allowance(user, nativeRouter);
 
     if (allowance < lpRaw) {
       setLiqStatus("Approve LP tokens in your wallet…");
@@ -658,18 +897,39 @@ async function removeLiquidity() {
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+
+    try {
+      await router.removeLiquidityNUMN.staticCall(
+        token, lpRaw, 0, 0, user, deadline()
+      );
+    } catch (e) {
+      throw new Error(
+        `On-chain removal precheck failed: ${e.shortMessage || e.reason || e.message}`
+      );
+    }
+
     setLiqStatus("Confirm liquidity removal in your wallet…");
 
     const tx = await router.removeLiquidityNUMN(
       token, lpRaw, 0, 0, user, deadline()
     );
 
-    setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
-    await tx.wait();
+    setLiqStatus(
+      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+    );
+
+    const receipt = await tx.wait();
+
+    if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
+      throw new Error("Liquidity removal transaction reverted.");
+    }
+
     setLiqStatus("Liquidity removed on-chain.", "ok");
 
+    await syncAfterTransaction(receipt.blockNumber);
     await refreshBalances();
     await refreshTokenBalance();
+    await refreshPoolOverview();
     await renderPool(token);
     await loadLiquidityInfo();
   } catch (e) {
@@ -693,7 +953,7 @@ async function init() {
     provider = new ethers.JsonRpcProvider(
       rpc,
       { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
-      { staticNetwork: true }
+      { staticNetwork: true, batchMaxCount: 1 }
     );
     await refreshPoolOverview();
   } catch (e) {
