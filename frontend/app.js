@@ -1,25 +1,4 @@
-const $=id=>document.getElementById(id);
-let provider,signer;
-$("connect").onclick=async()=>{
- if(!window.ethereum){$("status").textContent="Install an EVM wallet.";return;}
- provider=new ethers.BrowserProvider(window.ethereum);
- signer=await provider.getSigner();
- const net=await provider.getNetwork();
- if(Number(net.chainId)!==DEX_CONFIG.chainId){$("status").textContent="Wrong network. Switch wallet to Numen Mainnet (32026).";return;}
- $("status").textContent="Connected: "+await signer.getAddress();
-};
-$("swap").onclick=async()=>{
- try{
-  if(!signer) throw Error("Connect wallet first");
-  if(DEX_CONFIG.router==="REPLACE_AFTER_DEPLOY") throw Error("Deploy contracts and set router address in frontend/config.js");
-  const tokenIn=$("tokenIn").value.trim(), tokenOut=$("tokenOut").value.trim();
-  const amount=ethers.parseUnits($("amount").value,18);
-  const minOut=ethers.parseUnits($("minOut").value,18);
-  const erc20=new ethers.Contract(tokenIn,["function approve(address,uint256) returns(bool)"],signer);
-  const tx1=await erc20.approve(DEX_CONFIG.router,amount); await tx1.wait();
-  const router=new ethers.Contract(DEX_CONFIG.router,["function swapExactTokensForTokens(uint256,uint256,address[],address) returns(uint256)"],signer);
-  const tx=await router.swapExactTokensForTokens(amount,minOut,[tokenIn,tokenOut],await signer.getAddress());
-  $("result").textContent="Submitted: "+tx.hash;
-  await tx.wait(); $("result").textContent="Confirmed: "+tx.hash;
- }catch(e){$("result").textContent=e.shortMessage||e.message||String(e);}
-};
+let s,p;const $=x=>document.getElementById(x);
+$("c").onclick=async()=>{if(!ethereum)return $("s").textContent="EVM wallet required";p=new ethers.BrowserProvider(ethereum);s=await p.getSigner();let n=await p.getNetwork();$("s").textContent=Number(n.chainId)===32026?"Connected to Numen Mainnet":"Switch wallet to Numen Mainnet (32026)";};
+$("n").onclick=async()=>{try{if(!s)throw Error("Connect wallet");if(DEX.router.startsWith("REPLACE"))throw Error("Set deployed router in config.js");let t=$("t").value,a=ethers.parseEther($("a").value);let r=new ethers.Contract(DEX.router,["function swapExactNativeForTokens(uint256,address,address) payable returns(uint256)"],s);let tx=await r.swapExactNativeForTokens(0,t,await s.getAddress(),{value:a});$("r").textContent=tx.hash;await tx.wait();}catch(e){$("r").textContent=e.shortMessage||e.message;}};
+$("x").onclick=async()=>{$("r").textContent="Approve token first, then call the token→native router function from the production UI.";};
