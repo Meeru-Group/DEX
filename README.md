@@ -35,3 +35,11 @@ The UI does not fabricate balances, prices, swaps or pool data.
 
 ## Security
 This is custom AMM/router code and is **not independently audited**. Do not use meaningful funds until the contracts have been reviewed, tested on a controlled deployment, and audited where appropriate. Always verify contract addresses and transaction calldata before signing.
+
+
+## UI v2 changes
+- Separate Swap, Pools and Liquidity sections.
+- Fixed wallet connection handling when optional UI elements are absent.
+- Fixed token->NUMN minimum-output parsing to use 18 decimals.
+- Pool creation now reads the token from the pool/token inputs instead of relying on the swap input.
+- Native router is never guessed; transactions remain disabled until the real deployed NumenNativeRouter address is configured.
