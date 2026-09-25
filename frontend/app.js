@@ -1,4 +1,4 @@
-const { chainId, chainName, rpc, explorer, factory, nativeNUMN, nativeRouter, feeRecipient, platformFeeBps, ammFeeBps } = DEX_CONFIG;
+const { chainId, chainName, rpc, explorer, factory, nativeNUMN, wnumN, nativeRouter, feeRecipient, platformFeeBps, ammFeeBps } = DEX_CONFIG;
 
 const FACTORY_ABI = [
   "function createPair(address,address) returns(address)",
@@ -9,13 +9,20 @@ const FACTORY_ABI = [
 ];
 
 const ROUTER_ABI = [
-  "function createPair(address) returns(address)",
-  "function getPair(address) view returns(address)",
+  // Dual Native NUMN + WNUMN router (deployed router)
+  "function createNativePair(address) returns(address)",
+  "function getNativePair(address) view returns(address)",
+  "function createWNUMNPair(address) returns(address)",
+  "function getWNUMNPair(address) view returns(address)",
   "function quote(uint256,address,address) view returns(uint256)",
   "function addLiquidityNUMN(address,uint256,uint256,address,uint256) payable returns(uint256)",
   "function removeLiquidityNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
+  "function addLiquidityWNUMN(address,uint256,uint256,address,uint256) returns(uint256)",
+  "function removeLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
   "function swapExactNUMNForTokens(uint256,address,address,uint256) payable returns(uint256)",
   "function swapExactTokensForNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
+  "function swapExactWNUMNForTokens(uint256,uint256,address,uint256) returns(uint256)",
+  "function swapExactTokensForWNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)"
 ];
 
@@ -331,19 +338,33 @@ async function readPool(token) {
   const pair = await getLivePair(token);
   if (pair === ethers.ZeroAddress) return null;
 
+  const code = await provider.getCode(pair);
+  if (!code || code === "0x") {
+    throw new Error(`Factory returned ${shortAddr(pair)}, but that address has no contract code.`);
+  }
+
   const p = new ethers.Contract(pair, PAIR_ABI, provider);
 
-  const [t0, t1, reserves, total] = await Promise.all([
-    p.token0(),
-    p.token1(),
-    p.getReserves(),
-    p.totalSupply()
-  ]);
+  let t0, t1, reserves, total;
+  try {
+    [t0, t1, reserves, total] = await Promise.all([
+      p.token0(),
+      p.token1(),
+      p.getReserves(),
+      p.totalSupply()
+    ]);
+  } catch (e) {
+    throw new Error(`Pool contract read failed at ${shortAddr(pair)}: ${cleanRpcError(e)}`);
+  }
 
   const m = await tokenMeta(token);
   const nativeFirst = t0.toLowerCase() === nativeNUMN.toLowerCase();
-  const nativeReserve = nativeFirst ? reserves[0] : reserves[1];
   const tokenReserve = nativeFirst ? reserves[1] : reserves[0];
+  const nativeReserve = nativeFirst ? reserves[0] : reserves[1];
+
+  if (t1.toLowerCase() !== token.toLowerCase() && t0.toLowerCase() !== token.toLowerCase()) {
+    throw new Error("Factory pair does not contain the requested token.");
+  }
 
   return {
     pair,
@@ -356,7 +377,6 @@ async function readPool(token) {
     decimals: m.dec
   };
 }
-
 async function renderPoolList() {
   const list = $("poolList");
   if (!list || !provider) return;
@@ -367,7 +387,7 @@ async function renderPoolList() {
     const f = new ethers.Contract(factory, FACTORY_ABI, provider);
     const total = Number(await f.allPairsLength());
     if (!total) {
-      list.innerHTML = `<div class="pool-empty"><b>No pools yet</b><span>Create the first NUMN / ERC-20 pool above.</span></div>`;
+      list.innerHTML = `<div class="pool-empty"><b>No pools yet</b><span>Create the first Native NUMN / ERC-20 pool above.</span></div>`;
       return;
     }
 
@@ -441,11 +461,14 @@ async function renderPool(token) {
     $("poolCard")?.classList.add("hidden");
     return;
   }
+
   try {
+    await assertContractAddress(token, "Token");
     const p = await readPool(token);
+
     if (!p) {
-      $("poolCard").classList.add("hidden");
-      setPoolStatus("No NUMN / token pool exists yet.", "");
+      $("poolCard")?.classList.add("hidden");
+      setPoolStatus("No NUMN / token pool exists on-chain yet.", "");
       return;
     }
 
@@ -455,15 +478,15 @@ async function renderPool(token) {
     $("reserveNumN").textContent = `${fmt(ethers.formatEther(p.numN), 6)} NUMN`;
     $("reserveToken").textContent = `${fmt(ethers.formatUnits(p.tokenReserve, p.decimals), 6)} ${p.symbol}`;
     $("lpSupply").textContent = fmt(ethers.formatEther(p.lpSupply), 6);
-    $("poolPrice").textContent = p.numN > 0n
+    $("poolPrice").textContent = p.tokenReserve > 0n
       ? `${fmt(ethers.formatEther(p.numN * 10n ** BigInt(p.decimals) / p.tokenReserve), 8)} NUMN / ${p.symbol}`
       : "—";
     setPoolStatus("Live on-chain pool data.", "ok");
   } catch (e) {
-    setPoolStatus(e.shortMessage || e.message, "error");
+    $("poolCard")?.classList.add("hidden");
+    setPoolStatus(cleanRpcError(e), "error");
   }
 }
-
 async function quoteSwap() {
   if (!provider) return;
   const token = $("token").value.trim();
@@ -605,22 +628,57 @@ async function syncAfterTransaction(targetBlock = null) {
   }
 }
 
-async function getLivePair(token) {
-  if (!ethers.isAddress(token)) return ethers.ZeroAddress;
-
-  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
-  let pair = await f.getPair(nativeNUMN, token);
-
-  if (pair !== ethers.ZeroAddress) {
-    recentPairs.set(token.toLowerCase(), pair);
-    return pair;
+async function assertContractAddress(address, label) {
+  if (!ethers.isAddress(address)) {
+    throw new Error(`${label} is not a valid address.`);
   }
-
-  // Transaction-derived address is only used when it came from a confirmed
-  // on-chain PairCreated receipt in this session. It is never invented.
-  return recentPairs.get(token.toLowerCase()) || ethers.ZeroAddress;
+  const code = await provider.getCode(address);
+  if (!code || code === "0x") {
+    throw new Error(`${label} has no contract code on Numen Mainnet.`);
+  }
 }
 
+function cleanRpcError(error) {
+  const msg = error?.shortMessage || error?.reason || error?.message || String(error);
+  if (/execution reverted/i.test(msg)) {
+    return "Numen Mainnet rejected the contract read. Verify the Factory/Router addresses and refresh.";
+  }
+  return msg;
+}
+
+async function factoryGetNativePair(token) {
+  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+  try {
+    return await f.getPair(nativeNUMN, token);
+  } catch (firstError) {
+    // Factory stores both directions. A second read also helps with RPC/provider
+    // implementations that intermittently fail a particular eth_call.
+    try {
+      return await f.getPair(token, nativeNUMN);
+    } catch {
+      throw new Error(cleanRpcError(firstError));
+    }
+  }
+}
+
+async function getLivePair(token) {
+  if (!provider || !ethers.isAddress(token)) return ethers.ZeroAddress;
+
+  try {
+    const pair = await factoryGetNativePair(token);
+    if (pair && pair !== ethers.ZeroAddress) {
+      recentPairs.set(token.toLowerCase(), pair);
+      return pair;
+    }
+    return recentPairs.get(token.toLowerCase()) || ethers.ZeroAddress;
+  } catch (error) {
+    // Never show a raw "require(false)" RPC error in the normal pool UI.
+    // A confirmed receipt-derived pair remains usable during an RPC read hiccup.
+    const cached = recentPairs.get(token.toLowerCase());
+    if (cached) return cached;
+    throw error;
+  }
+}
 async function ensurePair(token) {
   let pair = await getLivePair(token);
   if (pair !== ethers.ZeroAddress) return pair;
@@ -636,7 +694,7 @@ async function createPairForLiquidity(token) {
 
   setLiqStatus("No pool exists yet. Confirm real pool creation in your wallet…");
 
-  const tx = await router.createPair(token);
+  const tx = await router.createNativePair(token);
   setLiqStatus(
     `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
   );
@@ -659,8 +717,7 @@ async function createPairForLiquidity(token) {
 
   if (!pair) {
     await syncAfterTransaction(receipt.blockNumber);
-    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
-    pair = await f.getPair(nativeNUMN, token);
+    pair = await factoryGetNativePair(token);
   }
 
   if (!pair || pair === ethers.ZeroAddress) {
@@ -688,7 +745,7 @@ async function createPair() {
     }
 
     const readFactory = new ethers.Contract(factory, FACTORY_ABI, provider);
-    const existing = await readFactory.getPair(nativeNUMN, token);
+    const existing = await factoryGetNativePair(token);
 
     if (existing !== ethers.ZeroAddress) {
       recentPairs.set(token.toLowerCase(), existing);
@@ -704,7 +761,7 @@ async function createPair() {
 
     setPoolStatus("Confirm pool creation in your wallet…");
 
-    const tx = await router.createPair(token);
+    const tx = await router.createNativePair(token);
 
     setPoolStatus(
       `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
@@ -726,12 +783,19 @@ async function createPair() {
           break;
         }
       } catch {}
+      try {
+        const parsedFactory = new ethers.Interface(FACTORY_ABI).parseLog(log);
+        if (parsedFactory && parsedFactory.name === "PairCreated") {
+          pairAddress = parsedFactory.args.pair;
+          break;
+        }
+      } catch {}
     }
 
     // Fallback to the factory state after the confirmed transaction.
     if (!pairAddress) {
       await syncAfterTransaction(receipt.blockNumber);
-      pairAddress = await readFactory.getPair(nativeNUMN, token);
+      pairAddress = await factoryGetNativePair(token);
     }
 
     if (!pairAddress || pairAddress === ethers.ZeroAddress) {
