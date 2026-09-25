@@ -23,7 +23,12 @@ const ROUTER_ABI = [
   "function swapExactTokensForNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactWNUMNForTokens(uint256,uint256,address,uint256) returns(uint256)",
   "function swapExactTokensForWNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
-  "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)"
+  "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)",
+  "function factory() view returns(address)",
+  "function nativeNUMN() view returns(address)",
+  "function wnumN() view returns(address)",
+  "function feeRecipient() view returns(address)",
+  "event PairCreated(address indexed token,address indexed pair)"
 ];
 
 const ERC20_ABI = [
@@ -161,6 +166,102 @@ function requireRouter() {
   if (!routerReady()) throw new Error("Native NUMN router is not configured.");
 }
 
+const GAS_POLICY = Object.freeze({
+  bufferBps: 1200,       // +12% over the node estimate
+  extraGas: 12000n,      // small fixed safety margin
+  maxGasLimit: 4000000n, // never ask the wallet for an absurd gas limit
+  maxEstimatedFee: ethers.parseEther("3") // hard stop before an excessive wallet prompt
+});
+
+function formatNumn(value) {
+  try { return ethers.formatEther(value); } catch { return "—"; }
+}
+
+async function prepareContractTx(method, args = [], overrides = {}, label = "transaction") {
+  if (!signer || !provider || !user) throw new Error("Connect your wallet first.");
+
+  const tx = await method.populateTransaction(...args, overrides);
+  tx.from = user;
+
+  let estimated;
+  try {
+    estimated = await provider.estimateGas(tx);
+  } catch (e) {
+    throw new Error(
+      `${label} precheck failed. ${cleanRpcError(e)}`
+    );
+  }
+
+  if (estimated <= 0n) {
+    throw new Error(`${label} returned an invalid gas estimate.`);
+  }
+
+  const buffered = estimated + (estimated * BigInt(GAS_POLICY.bufferBps)) / 10000n + GAS_POLICY.extraGas;
+
+  if (buffered > GAS_POLICY.maxGasLimit) {
+    throw new Error(
+      `${label} requires an unusually high gas limit (${estimated.toString()}). ` +
+      `Transaction blocked to prevent an excessive network-fee request.`
+    );
+  }
+
+  // Numen's Frontier RPC supports the standard Ethereum gas-price field.
+  // Pin the current node-reported legacy gas price instead of allowing a
+  // mobile wallet to substitute a stale/absurd value.
+  let feeData;
+  try {
+    feeData = await provider.getFeeData();
+  } catch {
+    throw new Error(
+      `${label} was blocked because the Numen RPC did not return fee data.`
+    );
+  }
+
+  if (feeData.gasPrice == null || feeData.gasPrice <= 0n) {
+    throw new Error(
+      `${label} was blocked because the Numen RPC returned no usable gas price.`
+    );
+  }
+
+  tx.gasPrice = feeData.gasPrice;
+  delete tx.maxFeePerGas;
+  delete tx.maxPriorityFeePerGas;
+
+  tx.gasLimit = buffered;
+  delete tx.from;
+
+  const gasPrice = tx.gasPrice ?? null;
+  const maxCost = gasPrice != null ? buffered * gasPrice : null;
+
+  if (maxCost != null && maxCost > GAS_POLICY.maxEstimatedFee) {
+    throw new Error(
+      `${label} estimated network fee is ${formatNumn(maxCost)} NUMN, which exceeds the DEX safety limit of ${formatNumn(GAS_POLICY.maxEstimatedFee)} NUMN. ` +
+      `The transaction was blocked before wallet confirmation.`
+    );
+  }
+
+  return {
+    request: tx,
+    estimatedGas: estimated,
+    gasLimit: buffered,
+    gasPrice,
+    maxCost
+  };
+}
+
+async function sendPreparedContractTx(method, args = [], overrides = {}, label = "transaction") {
+  const prepared = await prepareContractTx(method, args, overrides, label);
+
+  if (prepared.maxCost != null) {
+    setStatus(
+      `Estimated network fee: ${fmt(formatNumn(prepared.maxCost), 6)} NUMN · ` +
+      `gas ${prepared.gasLimit.toString()}`
+    );
+  }
+
+  return signer.sendTransaction(prepared.request);
+}
+
 function deadline() {
   return Math.floor(Date.now() / 1000) + 20 * 60;
 }
@@ -269,6 +370,10 @@ async function connect() {
     );
   }
 
+  // Fail early if the configured DEX contracts are not actually deployed.
+  await assertContractAddress(factory, "Factory");
+  await assertContractAddress(nativeRouter, "Router");
+
   try {
     signer = await provider.getSigner();
     user = await signer.getAddress();
@@ -278,6 +383,34 @@ async function connect() {
 
   if (!ethers.isAddress(user)) {
     throw new Error("Wallet returned an invalid account address.");
+  }
+
+  // Verify that the live router is the router this frontend expects.
+  // This catches stale deployments/ABI mismatches before any transaction.
+  try {
+    const liveRouter = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+    const [liveFactory, liveNative, liveWnumN, liveFee] = await Promise.all([
+      liveRouter.factory(),
+      liveRouter.nativeNUMN(),
+      liveRouter.wnumN(),
+      liveRouter.feeRecipient()
+    ]);
+    if (liveFactory.toLowerCase() !== factory.toLowerCase()) {
+      throw new Error("Router factory mismatch.");
+    }
+    if (liveNative.toLowerCase() !== nativeNUMN.toLowerCase()) {
+      throw new Error("Router native NUMN address mismatch.");
+    }
+    if (liveWnumN.toLowerCase() !== wnumN.toLowerCase()) {
+      throw new Error("Router WNUMN address mismatch.");
+    }
+    if (liveFee.toLowerCase() !== feeRecipient.toLowerCase()) {
+      throw new Error("Router fee recipient mismatch.");
+    }
+  } catch (e) {
+    throw new Error(
+      `Live router verification failed. ${e.shortMessage || e.reason || e.message || e}`
+    );
   }
 
   $("connect").textContent = shortAddr(user);
@@ -575,8 +708,11 @@ async function executeSwap() {
       const min = minAfterSlippage(out);
 
       setStatus(`Confirm ${amount} NUMN swap in your wallet…`);
-      const tx = await router.swapExactNUMNForTokens(
-        min, token, user, deadline(), { value: raw }
+      const tx = await sendPreparedContractTx(
+        router.swapExactNUMNForTokens,
+        [min, token, user, deadline()],
+        { value: raw },
+        "NUMN → token swap"
       );
       setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
       await tx.wait();
@@ -591,13 +727,21 @@ async function executeSwap() {
 
       if (allowance < raw) {
         setStatus(`Approve ${m.symbol} in your wallet…`);
-        const approval = await tokenC.approve(nativeRouter, raw);
+        const approval = await sendPreparedContractTx(
+          tokenC.approve,
+          [nativeRouter, raw],
+          {},
+          `${m.symbol} approval`
+        );
         await approval.wait();
       }
 
       setStatus(`Confirm ${m.symbol} → NUMN swap in your wallet…`);
-      const tx = await router.swapExactTokensForNUMN(
-        raw, min, token, user, deadline()
+      const tx = await sendPreparedContractTx(
+        router.swapExactTokensForNUMN,
+        [raw, min, token, user, deadline()],
+        {},
+        `${m.symbol} → NUMN swap`
       );
       setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
       await tx.wait();
@@ -639,11 +783,55 @@ async function assertContractAddress(address, label) {
 }
 
 function cleanRpcError(error) {
-  const msg = error?.shortMessage || error?.reason || error?.message || String(error);
-  if (/execution reverted/i.test(msg)) {
-    return "Numen Mainnet rejected the contract read. Verify the Factory/Router addresses and refresh.";
+  const raw = String(
+    error?.reason ||
+    error?.shortMessage ||
+    error?.message ||
+    error?.data?.message ||
+    error ||
+    "Unknown RPC error"
+  );
+
+  const reason = raw.match(/execution reverted(?::\\s*)?([A-Z0-9_ -]+)/i)?.[1]?.trim();
+  const code = (reason || raw).toUpperCase();
+
+  const known = {
+    PAIR: "No liquidity pool exists for this token pair.",
+    LIQUIDITY: "The pool has insufficient liquidity for this quote.",
+    LIQUIDITY_MIN: "The supplied liquidity is below the minimum required.",
+    SLIPPAGE: "Price moved beyond your selected slippage limit.",
+    EXPIRED: "Transaction deadline expired. Please retry.",
+    TOKEN: "Token transferFrom failed. Check balance and allowance.",
+    FEE: "Platform-fee transfer failed.",
+    WNUMN: "WNUMN transfer failed.",
+    NUMN_TRANSFER: "Native NUMN transfer failed.",
+    LP: "LP-token transfer failed. Check LP balance and allowance.",
+    INSUFFICIENT: "Pool liquidity is insufficient for this operation.",
+    BAD_RESERVE: "Pool reserves are invalid or not initialized.",
+    NO_LIQUIDITY: "The pool has no usable liquidity yet.",
+    BAD_TOKEN: "Invalid token address for this pool.",
+    BAD_INPUT: "Invalid transaction parameters."
+  };
+
+  for (const [key, message] of Object.entries(known)) {
+    if (code.includes(key)) return message;
   }
-  return msg;
+
+  if (/user rejected|user denied|ACTION_REJECTED/i.test(raw)) {
+    return "Transaction was rejected in the wallet.";
+  }
+  if (/insufficient funds/i.test(raw)) {
+    return "Insufficient NUMN to cover the transaction and network fee.";
+  }
+  if (/estimate gas|cannot estimate gas|UNPREDICTABLE_GAS_LIMIT/i.test(raw)) {
+    return "Numen RPC could not estimate this transaction. The DEX blocked the request instead of sending an unsafe gas limit.";
+  }
+
+  if (/execution reverted/i.test(raw)) {
+    return `Numen rejected the contract call. ${reason || "Check the selected token, pool, allowance, and router."}`;
+  }
+
+  return raw;
 }
 
 async function factoryGetNativePair(token) {
@@ -694,7 +882,12 @@ async function createPairForLiquidity(token) {
 
   setLiqStatus("No pool exists yet. Confirm real pool creation in your wallet…");
 
-  const tx = await router.createNativePair(token);
+  const tx = await sendPreparedContractTx(
+    router.createNativePair,
+    [token],
+    {},
+    "Pool creation"
+  );
   setLiqStatus(
     `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
   );
@@ -761,7 +954,12 @@ async function createPair() {
 
     setPoolStatus("Confirm pool creation in your wallet…");
 
-    const tx = await router.createNativePair(token);
+    const tx = await sendPreparedContractTx(
+    router.createNativePair,
+    [token],
+    {},
+    "Pool creation"
+  );
 
     setPoolStatus(
       `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
@@ -855,7 +1053,12 @@ async function addLiquidity() {
 
     if (allowance < rawToken) {
       setLiqStatus(`Approve ${m.symbol} for liquidity…`);
-      const a = await tokenC.approve(nativeRouter, rawToken);
+      const a = await sendPreparedContractTx(
+        tokenC.approve,
+        [nativeRouter, rawToken],
+        {},
+        `${m.symbol} liquidity approval`
+      );
       await a.wait();
     }
 
@@ -876,8 +1079,11 @@ async function addLiquidity() {
       `Pool ${shortAddr(pair)} is live. Confirm liquidity transaction in your wallet…`
     );
 
-    const tx = await router.addLiquidityNUMN(
-      token, rawToken, 0, user, deadline(), { value: rawNumN }
+    const tx = await sendPreparedContractTx(
+      router.addLiquidityNUMN,
+      [token, rawToken, 0, user, deadline()],
+      { value: rawNumN },
+      "Native NUMN liquidity"
     );
 
     setLiqStatus(
@@ -990,7 +1196,12 @@ async function removeLiquidity() {
 
     if (allowance < lpRaw) {
       setLiqStatus("Approve LP tokens in your wallet…");
-      const a = await pair.approve(nativeRouter, lpRaw);
+      const a = await sendPreparedContractTx(
+        pair.approve,
+        [nativeRouter, lpRaw],
+        {},
+        "LP approval"
+      );
       await a.wait();
     }
 
@@ -1008,8 +1219,11 @@ async function removeLiquidity() {
 
     setLiqStatus("Confirm liquidity removal in your wallet…");
 
-    const tx = await router.removeLiquidityNUMN(
-      token, lpRaw, 0, 0, user, deadline()
+    const tx = await sendPreparedContractTx(
+      router.removeLiquidityNUMN,
+      [token, lpRaw, 0, 0, user, deadline()],
+      {},
+      "Liquidity removal"
     );
 
     setLiqStatus(
