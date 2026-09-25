@@ -1,0 +1,8 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Numen DEX</title>
+<style>body{font-family:system-ui;max-width:720px;margin:40px auto;padding:16px}input,button{padding:12px;margin:6px 0;width:100%}button{cursor:pointer}.box{border:1px solid #ddd;border-radius:14px;padding:18px;margin:12px 0}small{color:#666}</style></head>
+<body><h1>Numen Mainnet DEX</h1>
+<div class="box"><b>Network:</b> Numen Mainnet (Chain ID 32026)<br><b>Platform fee:</b> 0.05%<br><b>AMM fee:</b> 0.30%<br><small>Fee recipient: 0x0db8300836bd652c361c4158a8e69167cf33571f</small></div>
+<div class="box"><button id="connect">Connect Wallet</button><div id="status">Not connected</div></div>
+<div class="box"><label>Token In</label><input id="tokenIn" placeholder="0x..."><label>Token Out</label><input id="tokenOut" placeholder="0x..."><label>Amount In</label><input id="amount" placeholder="0.0"><label>Minimum Out</label><input id="minOut" placeholder="0.0"><button id="swap">Swap</button><div id="result"></div></div>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script><script src="./config.js"></script><script src="./app.js"></script></body></html>
