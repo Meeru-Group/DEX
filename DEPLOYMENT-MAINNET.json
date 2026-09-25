@@ -6,18 +6,20 @@
     "nativeTokenErc20Address": "0x0000000000000000000000000000000000000802"
   },
   "deployment": {
-    "factory": "0x1125b46b31122cF5b99DFeb4575022df5b0f89b8",
-    "router": "0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960",
+    "factory": "0x1125b46b31122cf5b99dfeb4575022df5b0f89b8",
+    "router": "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5",
     "feeRecipient": "0x0db8300836bd652c361c4158a8e69167cf33571f",
-    "factoryDeploymentTx": "0x6094dd3089655f0eeacaa6aa7fa2ab782457f5f01309dc60384cebc1d417b119",
-    "routerDeploymentTx": "0x4bec462f3e97b81e247ed66ca9e421d8d533daa8bbdf4672c23968efff29dd7",
-    "wnumN_supplied_to_router": "0x2c1BE029955c71E07064Fdba793609D719B218CE",
-    "wnumN_status": "UNVERIFIED \u2014 do not guess or treat as confirmed deployment address"
+    "routerDeploymentTx": "0xe149cc22981156bb2df786235b00024e503bf365691eeefb4c177691376d5aaa",
+    "routerDeploymentBlock": 101794,
+    "wnumN": "0x2c1be029955c71e07064fdba793609d719b218ce"
+  },
+  "historical": {
+    "legacyWnumNRouter": "0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960",
+    "legacyNativeRouter": "0x6b1f4f97dca2909cac79564f7a9625c6427676db"
   },
   "notes": [
-    "Factory and Router addresses above were confirmed from successful Numen Mainnet transactions.",
-    "The WNUMN address previously supplied to Router deployment is not included as verified here; verify on-chain before production use.",
-    "This package contains no private key or seed phrase.",
-    "Smart contracts are not represented as audited. Test with small amounts before public liquidity."
+    "The current frontend uses the router in deployment.router.",
+    "The historical routers are retained only for reference.",
+    "Custom contracts are not independently audited."
   ]
 }
