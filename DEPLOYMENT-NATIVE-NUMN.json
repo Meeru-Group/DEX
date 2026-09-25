@@ -7,12 +7,13 @@
   "contracts": {
     "factory": "0x1125b46b31122cf5b99dfeb4575022df5b0f89b8",
     "nativeNUMN": "0x0000000000000000000000000000000000000802",
-    "wnumN": "0x2c1be029955c71e07064fdba793609d719b218ce",
     "feeRecipient": "0x0db8300836bd652c361c4158a8e69167cf33571f",
-    "nativeRouter": "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5"
+    "nativeRouter": "0x6b1f4f97dca2909cac79564f7a9625c6427676db"
   },
-  "deploymentTx": "0xe149cc22981156bb2df786235b00024e503bf365691eeefb4c177691376d5aaa",
-  "blockNumber": 101794,
-  "routerCodeBytes": 8643,
-  "design": "Dual Native NUMN + WNUMN router"
+  "deploymentTx": "0x67713c9d63d49f61472ca200ebc0132d98b21c4db201ed8c54380dcf4de1cefb",
+  "blockNumber": 100929,
+  "gasUsed": 1385090,
+  "estimatedMaxCost": "0.831054 NUMN",
+  "verification": "Contract code verified on Numen Mainnet by deployment script",
+  "design": "Native NUMN ERC-20 interface; no WNUMN wrapper"
 }
