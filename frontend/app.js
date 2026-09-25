@@ -9,13 +9,21 @@ const FACTORY_ABI = [
 ];
 
 const ROUTER_ABI = [
-  "function createPair(address) returns(address)",
-  "function getPair(address) view returns(address)",
+  "function factory() view returns(address)",
+  "function nativeNUMN() view returns(address)",
+  "function wnumN() view returns(address)",
+  "function feeRecipient() view returns(address)",
+  "function getNativePair(address) view returns(address)",
+  "function getWNUMNPair(address) view returns(address)",
   "function quote(uint256,address,address) view returns(uint256)",
   "function addLiquidityNUMN(address,uint256,uint256,address,uint256) payable returns(uint256)",
+  "function addLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256)",
   "function removeLiquidityNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
+  "function removeLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
   "function swapExactNUMNForTokens(uint256,address,address,uint256) payable returns(uint256)",
+  "function swapExactWNUMNForTokens(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
+  "function swapExactTokensForWNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)"
 ];
 
@@ -421,7 +429,7 @@ async function renderPool(token) {
     $("reserveNumN").textContent = `${fmt(ethers.formatEther(p.numN), 6)} NUMN`;
     $("reserveToken").textContent = `${fmt(ethers.formatUnits(p.tokenReserve, p.decimals), 6)} ${p.symbol}`;
     $("lpSupply").textContent = fmt(ethers.formatEther(p.lpSupply), 6);
-    $("poolPrice").textContent = p.numN > 0n
+    $("poolPrice").textContent = p.numN > 0n && p.tokenReserve > 0n
       ? `${fmt(ethers.formatEther(p.numN * 10n ** BigInt(p.decimals) / p.tokenReserve), 8)} NUMN / ${p.symbol}`
       : "—";
     setPoolStatus("Live on-chain pool data.", "ok");
@@ -598,11 +606,11 @@ async function ensurePair(token) {
 }
 
 async function createPairForLiquidity(token) {
-  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+  const factoryContract = new ethers.Contract(factory, FACTORY_ABI, signer);
 
-  setLiqStatus("No pool exists yet. Confirm real pool creation in your wallet…");
+  setLiqStatus("No pool exists yet. Confirm real Factory pool creation in your wallet…");
 
-  const tx = await router.createPair(token);
+  const tx = await factoryContract.createPair(nativeNUMN, token);
   setLiqStatus(
     `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
   );
@@ -615,7 +623,7 @@ async function createPairForLiquidity(token) {
   let pair = null;
   for (const log of receipt.logs || []) {
     try {
-      const parsed = router.interface.parseLog(log);
+      const parsed = factoryContract.interface.parseLog(log);
       if (parsed && parsed.name === "PairCreated") {
         pair = parsed.args.pair;
         break;
@@ -630,7 +638,7 @@ async function createPairForLiquidity(token) {
   }
 
   if (!pair || pair === ethers.ZeroAddress) {
-    throw new Error("Pool creation confirmed but no pair was returned by the Factory.");
+    throw new Error("Pool creation was confirmed, but the Factory returned no pair address.");
   }
 
   recentPairs.set(token.toLowerCase(), pair);
@@ -666,11 +674,11 @@ async function createPair() {
       return existing;
     }
 
-    const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+    const factorySigner = new ethers.Contract(factory, FACTORY_ABI, signer);
 
-    setPoolStatus("Confirm pool creation in your wallet…");
+    setPoolStatus("Confirm real Factory pool creation in your wallet…");
 
-    const tx = await router.createPair(token);
+    const tx = await factorySigner.createPair(nativeNUMN, token);
 
     setPoolStatus(
       `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
@@ -682,11 +690,11 @@ async function createPair() {
       throw new Error("Pool creation transaction reverted.");
     }
 
-    // Prefer the router's PairCreated event from the actual receipt.
+    // Prefer the Factory's canonical PairCreated event from the actual receipt.
     let pairAddress = null;
     for (const log of receipt.logs || []) {
       try {
-        const parsed = router.interface.parseLog(log);
+        const parsed = factorySigner.interface.parseLog(log);
         if (parsed && parsed.name === "PairCreated") {
           pairAddress = parsed.args.pair;
           break;
@@ -937,11 +945,40 @@ async function removeLiquidity() {
   }
 }
 
+async function verifyRouterConfiguration() {
+  if (!provider) throw new Error("RPC provider is not ready.");
+  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+  const [onchainFactory, onchainNative, onchainWnum, onchainFee] = await Promise.all([
+    router.factory(),
+    router.nativeNUMN(),
+    router.wnumN(),
+    router.feeRecipient()
+  ]);
+
+  const checks = [
+    ["factory", onchainFactory, factory],
+    ["native NUMN", onchainNative, nativeNUMN],
+    ["WNUMN", onchainWnum, wnumN],
+    ["fee recipient", onchainFee, feeRecipient]
+  ];
+
+  for (const [name, actual, expected] of checks) {
+    if (actual.toLowerCase() !== expected.toLowerCase()) {
+      throw new Error(`Router ${name} mismatch. On-chain: ${actual}; configured: ${expected}`);
+    }
+  }
+
+  return true;
+}
+
 async function init() {
   $("routerAddress").textContent = shortAddr(nativeRouter);
   $("routerLink").href = explorerAddress(nativeRouter);
+  $("routerFooter").href = explorerAddress(nativeRouter);
   $("factoryLink").href = explorerAddress(factory);
   $("feeLink").href = explorerAddress(feeRecipient);
+  $("wnumLink").textContent = shortAddr(wnumN);
+  $("wnumLink").href = explorerAddress(wnumN);
   $("networkBadge").textContent = `${chainName} • ${chainId}`;
 
   if (!routerReady()) {
@@ -955,6 +992,7 @@ async function init() {
       { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
       { staticNetwork: true, batchMaxCount: 1 }
     );
+    await verifyRouterConfiguration();
     await refreshPoolOverview();
   } catch (e) {
     setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
