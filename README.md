@@ -1,22 +1,37 @@
-# Numen Mainnet DEX — REAL ONLY
+# Numen DEX — Native NUMN / World-Class UI
 
-This repository contains a non-custodial AMM intended for Numen Mainnet (EVM). It contains no fake balances, simulated swaps, demo transactions, or mock blockchain data. The frontend reads and writes blockchain state through the configured Numen RPC and wallet.
+A non-custodial AMM frontend and router for Numen Mainnet.
 
-Network: Numen Mainnet
-Chain ID: 32026
-RPC: https://rpc.numen-network.org
-Platform fee: 0.05% (5 BPS)
-Fee recipient: 0x0db8300836bd652c361c4158a8e69167cf33571f
-AMM fee: 0.30%
+## Mainnet
+- Chain ID: 32026
+- RPC: https://rpc.numen-network.org
+- Native NUMN ERC-20 precompile: `0x0000000000000000000000000000000000000802`
+- Existing Factory: `0x1125b46b31122cF5b99DFeb4575022df5b0f89b8`
+- Existing legacy Router: `0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960`
+- Fee recipient: `0x0db8300836bd652c361c4158a8e69167cf33571f`
 
-## Deployment
-1. Copy `.env.example` to `.env`.
-2. Put your deployer private key ONLY in local `.env`; never commit it.
-3. Ensure the wallet has enough NUMN for Mainnet gas.
-4. Run `npm install` then `npx hardhat compile`.
-5. Run `npx hardhat run scripts/deploy.js --network numen`.
-6. Put the real WNUMN, Factory and Router addresses printed by the deployment into `frontend/config.js`.
+Numen's official build documentation states that native NUMN is exposed as an ERC-20 at `0x...0802`, so this updated router uses that native interface and does **not** use WNUMN.
 
-The deployment script refuses to deploy unless the connected network reports chain ID 32026. No contract address is invented in this package.
+## Native router
+`contracts/NumenNativeRouter.sol` is a new router design. It is **not yet deployed** in this package. After deployment, set its address in `frontend/config.js` as `nativeRouter`.
 
-IMPORTANT: This is custom AMM code and has not been independently audited. Do not add meaningful funds until you have reviewed/tested/audited the contracts.
+Deploy against the existing Factory:
+```bash
+npm install
+npx hardhat run scripts/deploy-native-router.js --network numen
+```
+
+The deploy script refuses to run unless chain ID is 32026.
+
+## Pool flow
+1. Connect an EVM wallet to Numen Mainnet.
+2. Enter a real ERC-20 contract address.
+3. Create the pair.
+4. Approve the ERC-20.
+5. Add native NUMN + token liquidity.
+6. Swap against the live on-chain reserves.
+
+The UI does not fabricate balances, prices, swaps or pool data.
+
+## Security
+This is custom AMM/router code and is **not independently audited**. Do not use meaningful funds until the contracts have been reviewed, tested on a controlled deployment, and audited where appropriate. Always verify contract addresses and transaction calldata before signing.
