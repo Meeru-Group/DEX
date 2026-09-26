@@ -44,7 +44,7 @@ jobs:
           PIN_EXISTING_ROUTER: "true"
           # Use the existing router requested for this release. Re-check its live
           # code and constructor-bound addresses before considering any deployment.
-          RECOVERED_ROUTER_ADDRESS: "0xF307aC1B8b21B4465fbdbAf1Ddc4a006b46b337C"
+          RECOVERED_ROUTER_ADDRESS: "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5"
         run: npm run deploy-native
 
       - name: Commit real deployment manifest and frontend config
