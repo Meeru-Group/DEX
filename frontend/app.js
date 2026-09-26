@@ -269,8 +269,12 @@ function escapeHtml(value) {
 
 function poolPriceRaw(numNReserve, tokenReserve, tokenDecimals) {
   if (tokenReserve <= 0n || numNReserve < 0n) return 0n;
-  // Scale by 1e18 before division so low-priced tokens do not round to zero.
-  return (numNReserve * (10n ** BigInt(tokenDecimals)) * (10n ** 18n)) / tokenReserve;
+  // Return an 18-decimal fixed-point NUMN/token price.
+  // numNReserve is already in 18-decimal NUMN units; tokenReserve uses tokenDecimals.
+  // priceHuman = (numNReserve / 1e18) / (tokenReserve / 10^tokenDecimals).
+  // Therefore the 18-decimal fixed-point value is:
+  // numNReserve * 10^tokenDecimals / tokenReserve.
+  return (numNReserve * (10n ** BigInt(tokenDecimals))) / tokenReserve;
 }
 
 function poolPriceNumber(numNReserve, tokenReserve, tokenDecimals) {
