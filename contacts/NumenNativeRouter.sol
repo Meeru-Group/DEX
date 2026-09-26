@@ -97,7 +97,7 @@ contract NumenNativeRouter is ReentrancyGuard {
         address pair = factory.getPair(tokenIn, tokenOut);
         require(pair != address(0) && pair.code.length > 0, "PAIR");
 
-        (uint256 r0, uint256 r1,) = DEXPair(pair).getReserves();
+        (uint256 r0, uint256 r1,) = DEXPair(payable(pair)).getReserves();
         (uint256 reserveIn, uint256 reserveOut) =
             tokenIn < tokenOut ? (r0, r1) : (r1, r0);
 
@@ -139,10 +139,10 @@ contract NumenNativeRouter is ReentrancyGuard {
         // the exact account that DEXPair.mint() reads.
         _sendNativeValue(pair, msg.value);
 
-        liquidity = DEXPair(pair).mint(to);
+        liquidity = DEXPair(payable(pair)).mint(to);
         require(liquidity >= minLiquidity && liquidity > 0, "LIQUIDITY_MIN");
 
-        (uint256 r0, uint256 r1,) = DEXPair(pair).getReserves();
+        (uint256 r0, uint256 r1,) = DEXPair(payable(pair)).getReserves();
         require(r0 > 0 && r1 > 0, "BAD_RESERVE");
 
         (uint256 amount0, uint256 amount1) =
@@ -179,7 +179,7 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 receivedToken = afterToken - beforeToken;
         require(receivedW > 0 && receivedToken > 0, "TOKEN_ZERO");
 
-        liquidity = DEXPair(pair).mint(to);
+        liquidity = DEXPair(payable(pair)).mint(to);
         require(liquidity >= minLiquidity && liquidity > 0, "LIQUIDITY_MIN");
 
         (uint256 amount0, uint256 amount1) =
@@ -207,7 +207,7 @@ contract NumenNativeRouter is ReentrancyGuard {
         _assertPair(pair, nativeNUMN, token);
 
         IERC20(pair).safeTransferFrom(msg.sender, pair, liquidity);
-        (uint256 amount0, uint256 amount1) = DEXPair(pair).burn(address(this));
+        (uint256 amount0, uint256 amount1) = DEXPair(payable(pair)).burn(address(this));
 
         (numNAmount, tokenAmount) =
             nativeNUMN < token ? (amount0, amount1) : (amount1, amount0);
@@ -235,7 +235,7 @@ contract NumenNativeRouter is ReentrancyGuard {
         _assertPair(pair, address(wnumN), token);
 
         IERC20(pair).safeTransferFrom(msg.sender, pair, liquidity);
-        (uint256 amount0, uint256 amount1) = DEXPair(pair).burn(address(this));
+        (uint256 amount0, uint256 amount1) = DEXPair(payable(pair)).burn(address(this));
 
         (wnumNAmount, tokenAmount) =
             address(wnumN) < token ? (amount0, amount1) : (amount1, amount0);
@@ -446,15 +446,15 @@ contract NumenNativeRouter is ReentrancyGuard {
         require(amountOut > 0, "ZERO_OUTPUT");
 
         if (tokenIn < tokenOut) {
-            DEXPair(pair).swap(0, amountOut, to);
+            DEXPair(payable(pair)).swap(0, amountOut, to);
         } else {
-            DEXPair(pair).swap(amountOut, 0, to);
+            DEXPair(payable(pair)).swap(amountOut, 0, to);
         }
     }
 
     function _assertPair(address pair, address expectedA, address expectedB) internal view {
-        address token0 = DEXPair(pair).token0();
-        address token1 = DEXPair(pair).token1();
+        address token0 = DEXPair(payable(pair)).token0();
+        address token1 = DEXPair(payable(pair)).token1();
         require(
             (token0 == expectedA && token1 == expectedB) ||
             (token0 == expectedB && token1 == expectedA),
