@@ -169,6 +169,7 @@ async function main() {
     candidates.push({ address: existing, txHash: manifest?.deploymentTx || null, blockNumber: manifest?.deploymentBlock ?? null, source: "manifest" });
   }
 
+  const candidateFailures = [];
   for (const candidate of candidates) {
     try {
       const state = await readRouterState(candidate.address, artifact.immutableReferences);
@@ -189,8 +190,15 @@ async function main() {
       writeFrontendConfig(candidate.address, state.codeHash);
       return;
     } catch (e) {
+      candidateFailures.push(`${candidate.address}: ${e.message}`);
       console.warn(`Candidate router ${candidate.address} is not a valid live deployment; checking next candidate:`, e.message);
     }
+  }
+
+  if (process.env.PIN_EXISTING_ROUTER === "true" && candidates.length) {
+    throw new Error(
+      `Pinned router verification failed; refusing to deploy a replacement router.\n${candidateFailures.join("\n")}`
+    );
   }
 
   const signers = await hre.ethers.getSigners();
