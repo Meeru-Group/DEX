@@ -29,6 +29,13 @@ const ROUTER_ABI = [
   "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)"
 ];
 
+const ROUTER_STATE_ABI = [
+  "function factory() view returns(address)",
+  "function nativeNUMN() view returns(address)",
+  "function wnumN() view returns(address)",
+  "function feeRecipient() view returns(address)"
+];
+
 const ERC20_ABI = [
   "function approve(address,uint256) returns(bool)",
   "function allowance(address,address) view returns(uint256)",
@@ -156,33 +163,44 @@ function setLiqStatus(msg, kind = "") {
   el.className = `status ${kind}`;
 }
 
-async function resolveNativeRouter() {
-  if (nativeRouter && ethers.isAddress(nativeRouter)) return nativeRouter;
+async function verifyRouterOnChain(routerAddress) {
+  if (!provider || !ethers.isAddress(routerAddress)) throw new Error("Invalid router address.");
+  const code = await provider.getCode(routerAddress);
+  if (!code || code === "0x") throw new Error(`Configured router ${shortAddr(routerAddress)} has no contract code on Numen Mainnet.`);
 
-  // The deployment script writes the real router address only after a
-  // successful on-chain receipt. This lets the frontend consume that
-  // verified manifest without ever inventing an address.
+  const r = new ethers.Contract(routerAddress, ROUTER_STATE_ABI, provider);
+  const [rf, rn, rw, fee] = await Promise.all([
+    r.factory(), r.nativeNUMN(), r.wnumN(), r.feeRecipient()
+  ]);
+  if (rf.toLowerCase() !== factory.toLowerCase()) throw new Error("Router factory mismatch: refusing to send transactions.");
+  if (rn.toLowerCase() !== nativeNUMN.toLowerCase()) throw new Error("Router native NUMN mismatch: refusing to send transactions.");
+  if (rw.toLowerCase() !== wnumN.toLowerCase()) throw new Error("Router WNUMN mismatch: refusing to send transactions.");
+  if (fee.toLowerCase() !== feeRecipient.toLowerCase()) throw new Error("Router fee recipient mismatch: refusing to send transactions.");
+  return true;
+}
+
+async function resolveNativeRouter() {
+  if (nativeRouter && ethers.isAddress(nativeRouter)) {
+    await verifyRouterOnChain(nativeRouter);
+    return nativeRouter;
+  }
+
   try {
     const response = await fetch(`${DEPLOYMENT_MANIFEST}?t=${Date.now()}`, {
-      cache: "no-store",
-      headers: { "Accept": "application/json" }
+      cache: "no-store", headers: { "Accept": "application/json" }
     });
     if (!response.ok) return null;
-
     const manifest = await response.json();
     const candidate = manifest?.contracts?.nativeWnumNRouter;
-    if (
-      manifest?.status === "deployed-and-verified-by-deployment-script" &&
-      candidate &&
-      ethers.isAddress(candidate)
-    ) {
+    if (manifest?.status === "deployed-and-verified-by-deployment-script" && candidate && ethers.isAddress(candidate)) {
+      await verifyRouterOnChain(candidate);
       nativeRouter = candidate;
       return nativeRouter;
     }
-  } catch (_) {
-    // Keep read-only mode working when the manifest is not published yet.
+  } catch (e) {
+    console.warn("Router verification failed; keeping DEX read-only:", e);
+    nativeRouter = null;
   }
-
   return null;
 }
 
@@ -624,12 +642,8 @@ async function executeSwap() {
 
       if (allowance < raw) {
         setStatus(`Approve ${m.symbol} in your wallet…`);
-        await approveWithSafeGas(
-          tokenC,
-          nativeRouter,
-          raw,
-          (message) => setStatus(`Approve ${m.symbol}: ${message}`)
-        );
+        const approval = await tokenC.approve(nativeRouter, raw);
+        await approval.wait();
       }
 
       setStatus(`Confirm ${m.symbol} → NUMN swap in your wallet…`);
@@ -807,29 +821,23 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   return gasLimit;
 }
 
-async function approveWithSafeGas(contract, spender, amount, statusFn = null) {
-  if (!provider || !signer || !user) {
-    throw new Error("Connect the wallet before token approval.");
+async function verifyNativePair(token, pairAddress) {
+  if (!provider) throw new Error("RPC provider is not ready.");
+  if (!ethers.isAddress(token) || !ethers.isAddress(pairAddress) || pairAddress === ethers.ZeroAddress) {
+    throw new Error("Invalid native NUMN pair address.");
   }
+  const code = await provider.getCode(pairAddress);
+  if (!code || code === "0x") throw new Error(`Factory returned ${shortAddr(pairAddress)}, but no pair contract code exists there.`);
 
-  const gasLimit = await realSafeGasLimit(
-    contract,
-    "approve",
-    [spender, amount]
-  );
-
-  if (typeof statusFn === "function") {
-    statusFn(`Confirm token approval in your wallet… Gas limit ${gasLimit.toString()}.`);
+  const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
+  const [t0, t1] = await Promise.all([pair.token0(), pair.token1()]);
+  const ok =
+    (t0.toLowerCase() === nativeNUMN.toLowerCase() && t1.toLowerCase() === token.toLowerCase()) ||
+    (t1.toLowerCase() === nativeNUMN.toLowerCase() && t0.toLowerCase() === token.toLowerCase());
+  if (!ok) {
+    throw new Error(`Pair ${shortAddr(pairAddress)} token mismatch. Expected native NUMN + ${shortAddr(token)}, got ${shortAddr(t0)} + ${shortAddr(t1)}.`);
   }
-
-  const tx = await contract.approve(spender, amount, { gasLimit });
-  const receipt = await tx.wait();
-
-  if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
-    throw new Error("Token approval transaction reverted.");
-  }
-
-  return receipt;
+  return { pair: pairAddress, token0: t0, token1: t1 };
 }
 
 async function factoryGetNativePair(token) {
@@ -853,18 +861,26 @@ async function getLivePair(token) {
   try {
     const pair = await factoryGetNativePair(token);
     if (pair && pair !== ethers.ZeroAddress) {
+      await verifyNativePair(token, pair);
       recentPairs.set(token.toLowerCase(), pair);
       return pair;
     }
-    return recentPairs.get(token.toLowerCase()) || ethers.ZeroAddress;
+    recentPairs.delete(token.toLowerCase());
+    return ethers.ZeroAddress;
   } catch (error) {
-    // Never show a raw "require(false)" RPC error in the normal pool UI.
-    // A confirmed receipt-derived pair remains usable during an RPC read hiccup.
     const cached = recentPairs.get(token.toLowerCase());
-    if (cached) return cached;
+    if (cached) {
+      try {
+        await verifyNativePair(token, cached);
+        return cached;
+      } catch {
+        recentPairs.delete(token.toLowerCase());
+      }
+    }
     throw error;
   }
 }
+
 async function ensurePair(token) {
   let pair = await getLivePair(token);
   if (pair !== ethers.ZeroAddress) return pair;
@@ -912,6 +928,7 @@ async function createPairForLiquidity(token) {
     throw new Error("Pool creation confirmed but no pair was returned by the Factory.");
   }
 
+  await verifyNativePair(token, pair);
   recentPairs.set(token.toLowerCase(), pair);
   await syncAfterTransaction(receipt.blockNumber);
   return pair;
@@ -993,6 +1010,7 @@ async function createPair() {
       );
     }
 
+    await verifyNativePair(token, pairAddress);
     recentPairs.set(token.toLowerCase(), pairAddress);
     $("poolToken").value = token;
 
@@ -1021,6 +1039,7 @@ async function addLiquidity() {
     const { token, rawNumN, rawToken, meta } = await validateLiquidityInputs();
 
     const pair = await ensurePair(token);
+    await verifyNativePair(token, pair);
     const pairCode = await provider.getCode(pair);
     if (!pairCode || pairCode === "0x") {
       throw new Error(`Pair ${shortAddr(pair)} has no on-chain contract code.`);
@@ -1031,12 +1050,11 @@ async function addLiquidity() {
 
     if (allowance < rawToken) {
       setLiqStatus(`Approve ${meta.symbol} for the real liquidity transaction…`);
-      await approveWithSafeGas(
-        tokenC,
-        nativeRouter,
-        rawToken,
-        (message) => setLiqStatus(`Approve ${meta.symbol}: ${message}`)
-      );
+      const approveTx = await tokenC.approve(nativeRouter, rawToken);
+      const approveReceipt = await approveTx.wait();
+      if (!approveReceipt || (approveReceipt.status !== 1n && approveReceipt.status !== 1)) {
+        throw new Error("Token approval transaction reverted.");
+      }
       allowance = await tokenC.allowance(user, nativeRouter);
       if (allowance < rawToken) {
         throw new Error("Token approval was confirmed but the router allowance is still insufficient.");
@@ -1175,12 +1193,8 @@ async function removeLiquidity() {
 
     if (allowance < lpRaw) {
       setLiqStatus("Approve LP tokens in your wallet…");
-      await approveWithSafeGas(
-        pair,
-        nativeRouter,
-        lpRaw,
-        (message) => setLiqStatus(`Approve LP tokens: ${message}`)
-      );
+      const a = await pair.approve(nativeRouter, lpRaw);
+      await a.wait();
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
@@ -1225,7 +1239,10 @@ async function removeLiquidity() {
 }
 
 async function init() {
-  await resolveNativeRouter();
+  try { await resolveNativeRouter(); } catch (e) {
+    nativeRouter = null;
+    console.warn("Router verification failed:", e);
+  }
 
   $("routerAddress").textContent = nativeRouter ? shortAddr(nativeRouter) : "Deployment required";
   $("routerLink").href = nativeRouter ? explorerAddress(nativeRouter) : "#";
