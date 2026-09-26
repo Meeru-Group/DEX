@@ -1239,6 +1239,20 @@ async function removeLiquidity() {
 }
 
 async function init() {
+  // Create the read-only provider BEFORE verifying the router.
+  // The previous order called resolveNativeRouter() while provider was null,
+  // which made every valid router appear to be undeployed.
+  try {
+    provider = new ethers.JsonRpcProvider(
+      rpc,
+      { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
+      { staticNetwork: true, batchMaxCount: 1 }
+    );
+    await provider.getBlockNumber();
+  } catch (e) {
+    setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
+  }
+
   try { await resolveNativeRouter(); } catch (e) {
     nativeRouter = null;
     console.warn("Router verification failed:", e);
@@ -1258,15 +1272,12 @@ async function init() {
   }
 
   // Read-only provider: Pools/Liquidity can load without connecting a wallet.
-  try {
-    provider = new ethers.JsonRpcProvider(
-      rpc,
-      { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
-      { staticNetwork: true, batchMaxCount: 1 }
-    );
-    await refreshPoolOverview();
-  } catch (e) {
-    setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
+  if (provider) {
+    try {
+      await refreshPoolOverview();
+    } catch (e) {
+      setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
+    }
   }
 
   // Main navigation — this was missing, so Pools/Liquidity tabs never activated.
