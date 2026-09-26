@@ -11,9 +11,11 @@
     "feeRecipient": "0x0db8300836bd652c361c4158a8e69167cf33571f",
     "nativeWnumNRouter": "0xF307aC1B8b21B4465fbdbAf1Ddc4a006b46b337C"
   },
-  "deploymentTx": "0xd628352a3ea41bba087871d14dd8b885f2a85be94ab731b0cf8a72765418ad8f",
-  "deploymentBlock": 107970,
+  "deploymentTx": null,
+  "deploymentBlock": null,
   "routerCodeBytes": 11179,
+  "routerRuntimeHash": "0x8421f29df1790d71cba26dedd3789d5467a401a52becbaf3a5ad039661d5b3d2",
+  "routerVersion": "native-router-v2",
   "constructorVerification": {
     "factory": "0x1125b46b31122CF5b99DFEb4575022df5b0f89b8",
     "nativeNUMN": "0x0000000000000000000000000000000000000802",
@@ -21,5 +23,6 @@
     "feeRecipient": "0x0dB8300836bd652c361C4158A8e69167Cf33571F"
   },
   "status": "deployed-and-verified-by-deployment-script",
-  "note": "Dual Native NUMN + WNUMN router. No private key is stored in this manifest."
+  "reusedExistingDeployment": true,
+  "note": "Dual Native NUMN + WNUMN router. Existing verified deployment is reused to prevent duplicate deployments. No private key is stored in this manifest."
 }
