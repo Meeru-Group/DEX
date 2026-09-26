@@ -58,6 +58,7 @@ const PAIR_ABI = [
   "function token0() view returns(address)",
   "function token1() view returns(address)",
   "function getReserves() view returns(uint112,uint112,uint32)",
+  "event Sync(uint112 reserve0,uint112 reserve1)",
   "function totalSupply() view returns(uint256)",
   "function balanceOf(address) view returns(uint256)",
   "function allowance(address,address) view returns(uint256)",
@@ -319,52 +320,180 @@ function savePriceSnapshot(token, price) {
   } catch {}
 }
 
-function renderPriceChart(history, symbol) {
+const SYNC_TOPIC = ethers.id("Sync(uint112,uint112)");
+const SYNC_IFACE = new ethers.Interface(["event Sync(uint112 reserve0,uint112 reserve1)"]);
+const candleCache = new Map();
+const blockTimestampCache = new Map();
+let selectedCandleRange = "6H";
+
+const CANDLE_RANGES = {
+  "1H":  { blocks: 420, interval: 60_000, label: "1H" },
+  "6H":  { blocks: 2_400, interval: 300_000, label: "6H" },
+  "24H": { blocks: 9_600, interval: 900_000, label: "24H" }
+};
+
+async function getBlockTimestamps(blockNumbers) {
+  const unique = [...new Set(blockNumbers.map(Number))].filter(Number.isFinite);
+  const missing = unique.filter(n => !blockTimestampCache.has(n));
+  for (let i = 0; i < missing.length; i += 20) {
+    const batch = missing.slice(i, i + 20);
+    const blocks = await Promise.all(batch.map(n => provider.getBlock(n).catch(() => null)));
+    blocks.forEach((b, idx) => {
+      if (b?.timestamp != null) blockTimestampCache.set(batch[idx], Number(b.timestamp) * 1000);
+    });
+  }
+  return new Map(unique.map(n => [n, blockTimestampCache.get(n)]));
+}
+
+async function loadSyncEvents(pairAddress, fromBlock, toBlock) {
+  const logs = [];
+  const chunkSize = 800; // Numen Frontier nodes can reject wider log ranges.
+  for (let start = fromBlock; start <= toBlock; start += chunkSize) {
+    const end = Math.min(toBlock, start + chunkSize - 1);
+    const part = await provider.getLogs({
+      address: pairAddress,
+      topics: [SYNC_TOPIC],
+      fromBlock: start,
+      toBlock: end
+    });
+    logs.push(...part);
+  }
+  return logs;
+}
+
+async function buildOnChainCandles(row, rangeKey = selectedCandleRange) {
+  if (!provider || !row?.pair) return [];
+  const range = CANDLE_RANGES[rangeKey] || CANDLE_RANGES["6H"];
+  const latest = await provider.getBlockNumber();
+  const fromBlock = Math.max(0, latest - range.blocks);
+  const cacheKey = `${row.pair.toLowerCase()}:${rangeKey}`;
+  const cached = candleCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 20_000) return cached.data;
+
+  const logs = await loadSyncEvents(row.pair, fromBlock, latest);
+  if (!logs.length) return [];
+
+  const blockMap = await getBlockTimestamps(logs.map(l => l.blockNumber));
+  const points = [];
+  for (const log of logs) {
+    const timestamp = blockMap.get(Number(log.blockNumber));
+    if (!timestamp) continue;
+    try {
+      const decoded = SYNC_IFACE.parseLog({ topics: log.topics, data: log.data });
+      const reserve0 = BigInt(decoded.args.reserve0);
+      const reserve1 = BigInt(decoded.args.reserve1);
+      const nativeIs0 = row.nativeIs0;
+      const numNReserve = nativeIs0 ? reserve0 : reserve1;
+      const tokenReserve = nativeIs0 ? reserve1 : reserve0;
+      const price = poolPriceNumber(numNReserve, tokenReserve, row.decimals);
+      if (price > 0) points.push({ timestamp, price, block: Number(log.blockNumber), index: Number(log.index ?? 0) });
+    } catch (e) {
+      console.warn("Skipping malformed Sync event:", e);
+    }
+  }
+  points.sort((a, b) => a.timestamp - b.timestamp || a.block - b.block || a.index - b.index);
+  if (!points.length) return [];
+
+  const candles = [];
+  for (const p of points) {
+    const bucket = Math.floor(p.timestamp / range.interval) * range.interval;
+    let candle = candles[candles.length - 1];
+    if (!candle || candle.time !== bucket) {
+      candle = { time: bucket, open: p.price, high: p.price, low: p.price, close: p.price };
+      candles.push(candle);
+    } else {
+      candle.high = Math.max(candle.high, p.price);
+      candle.low = Math.min(candle.low, p.price);
+      candle.close = p.price;
+    }
+  }
+  const result = candles.slice(-160);
+  candleCache.set(cacheKey, { at: Date.now(), data: result });
+  return result;
+}
+
+function renderCandleChart(candles, symbol, rangeKey) {
   const el = $("priceChart");
   if (!el) return;
-
-  const points = (history || []).filter(x => Number.isFinite(Number(x.p)));
-  if (!points.length) {
-    el.innerHTML = `<div class="price-chart-empty"><div><b>No price history yet</b><br><span>Keep this page open while the live pool is refreshed.</span></div></div>`;
+  const data = candles || [];
+  const controls = `
+    <div class="candle-toolbar">
+      <div class="candle-title"><b>${escapeHtml(symbol)} / NUMN</b><span>Real on-chain Sync-event OHLC</span></div>
+      <div class="candle-ranges">${Object.keys(CANDLE_RANGES).map(k => `<button class="candle-range ${k === rangeKey ? "active" : ""}" data-candle-range="${k}">${k}</button>`).join("")}</div>
+    </div>`;
+  if (!data.length) {
+    el.innerHTML = controls + `<div class="price-chart-empty"><div><b>No on-chain candle history found</b><br><span>This pool has no readable Sync events in the selected range.</span></div></div>`;
+    el.querySelectorAll("[data-candle-range]").forEach(btn => btn.addEventListener("click", async () => {
+      selectedCandleRange = btn.dataset.candleRange;
+      await refreshSelectedCandleChart();
+    }));
     return;
   }
 
-  const width = 1000, height = 280, padL = 52, padR = 18, padT = 20, padB = 34;
-  const values = points.map(x => Number(x.p));
-  let min = Math.min(...values), max = Math.max(...values);
-  if (min === max) {
-    const spread = Math.max(Math.abs(min) * 0.01, 0.00000001);
-    min = Math.max(0, min - spread);
-    max += spread;
-  }
+  const width = 1000, height = 330, left = 64, right = 18, top = 18, bottom = 34;
+  const highs = data.map(c => c.high), lows = data.map(c => c.low);
+  let min = Math.min(...lows), max = Math.max(...highs);
+  if (min === max) { const spread = Math.max(Math.abs(min) * 0.01, 1e-12); min = Math.max(0, min - spread); max += spread; }
   const range = max - min;
-  const x = i => padL + (i / Math.max(points.length - 1, 1)) * (width - padL - padR);
-  const y = v => padT + (1 - (v - min) / range) * (height - padT - padB);
-  const poly = points.map((p,i) => `${x(i).toFixed(1)},${y(Number(p.p)).toFixed(1)}`).join(" ");
-  const last = values[values.length - 1];
-  const first = values[0];
-  const change = first > 0 ? ((last - first) / first) * 100 : 0;
-  const changeText = Number.isFinite(change) ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—";
-
-  const yTicks = [0, .25, .5, .75, 1].map(frac => {
-    const value = min + range * frac;
-    const yy = y(value);
-    return `<line x1="${padL}" x2="${width-padR}" y1="${yy}" y2="${yy}" stroke="rgba(255,255,255,.08)" />
-      <text x="${padL-8}" y="${yy+4}" text-anchor="end" fill="#777d90" font-size="11">${escapeHtml(fmt(value, 8))}</text>`;
+  const plotW = width - left - right, plotH = height - top - bottom;
+  const x = i => left + ((i + 0.5) / data.length) * plotW;
+  const y = v => top + (1 - (v - min) / range) * plotH;
+  const candleW = Math.max(3, Math.min(14, plotW / Math.max(data.length, 1) * 0.58));
+  const grid = [0, .25, .5, .75, 1].map(frac => {
+    const value = min + range * frac, yy = y(value);
+    return `<line x1="${left}" x2="${width-right}" y1="${yy}" y2="${yy}" stroke="rgba(255,255,255,.08)"/><text x="${left-8}" y="${yy+4}" text-anchor="end" fill="#777d90" font-size="11">${escapeHtml(fmt(value, 8))}</text>`;
   }).join("");
+  const candlesSvg = data.map((c, i) => {
+    const xx = x(i), yo = y(c.open), yc = y(c.close), yh = y(c.high), yl = y(c.low);
+    const up = c.close >= c.open;
+    const bodyTop = Math.min(yo, yc), bodyH = Math.max(1.5, Math.abs(yc - yo));
+    const stroke = up ? "#49e39b" : "#ff718d";
+    return `<line x1="${xx}" x2="${xx}" y1="${yh}" y2="${yl}" stroke="${stroke}" stroke-width="1.5"/><rect x="${xx-candleW/2}" y="${bodyTop}" width="${candleW}" height="${bodyH}" rx="1" fill="${stroke}" opacity=".88"/>`;
+  }).join("");
+  const first = data[0], last = data[data.length-1];
+  const change = first.open > 0 ? ((last.close - first.open) / first.open) * 100 : 0;
+  const changeText = `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`;
+  const firstTime = new Date(first.time).toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
+  const lastTime = new Date(last.time).toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
 
-  const firstTime = new Date(points[0].t).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
-  const lastTime = new Date(points[points.length-1].t).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
-
-  el.innerHTML = `
-    <svg class="price-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(symbol)} price chart">
-      ${yTicks}
-      <polyline points="${poly}" fill="none" stroke="#8b7cff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="${x(points.length-1)}" cy="${y(last)}" r="5" fill="#5ee7ff"/>
-      <text x="${padL}" y="${height-9}" fill="#777d90" font-size="11">${escapeHtml(firstTime)}</text>
-      <text x="${width-padR}" y="${height-9}" text-anchor="end" fill="#777d90" font-size="11">${escapeHtml(lastTime)}</text>
-      <text x="${width-padR}" y="18" text-anchor="end" fill="${change >= 0 ? "#49e39b" : "#ff718d"}" font-size="12" font-weight="800">${escapeHtml(changeText)}</text>
+  el.innerHTML = `${controls}
+    <svg class="price-chart candle-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(symbol)} NUMN candlestick chart">
+      ${grid}${candlesSvg}
+      <text x="${left}" y="${height-9}" fill="#777d90" font-size="11">${escapeHtml(firstTime)}</text>
+      <text x="${width-right}" y="${height-9}" text-anchor="end" fill="#777d90" font-size="11">${escapeHtml(lastTime)}</text>
+      <text x="${width-right}" y="18" text-anchor="end" fill="${change >= 0 ? "#49e39b" : "#ff718d"}" font-size="12" font-weight="800">${escapeHtml(changeText)}</text>
     </svg>`;
+  el.querySelectorAll("[data-candle-range]").forEach(btn => btn.addEventListener("click", async () => {
+    selectedCandleRange = btn.dataset.candleRange;
+    await refreshSelectedCandleChart();
+  }));
+}
+
+let currentPriceRows = [];
+async function refreshSelectedCandleChart() {
+  const select = $("priceToken");
+  const row = currentPriceRows.find(r => r.token.toLowerCase() === String(select?.value || "").toLowerCase()) || currentPriceRows[0];
+  if (!row) { renderCandleChart([], "Token", selectedCandleRange); return; }
+  const candles = await buildOnChainCandles(row, selectedCandleRange);
+  renderCandleChart(candles, row.symbol, selectedCandleRange);
+}
+
+async function renderSelectedPrice(rows) {
+  currentPriceRows = rows || [];
+  const select = $("priceToken");
+  const selected = select?.value;
+  const row = currentPriceRows.find(r => r.token.toLowerCase() === String(selected || "").toLowerCase()) || currentPriceRows[0];
+  if (!row) {
+    $("selectedPrice").textContent = "—";
+    $("selectedPriceMeta").textContent = "No Native NUMN pools available";
+    renderCandleChart([], "Token", selectedCandleRange);
+    return;
+  }
+
+  if (select && select.value !== row.token) select.value = row.token;
+  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8);
+  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain`;
+  await refreshSelectedCandleChart();
 }
 
 async function getNativePriceRows() {
@@ -402,7 +531,8 @@ async function getNativePriceRows() {
         decimals: meta.dec,
         numNReserve,
         tokenReserve,
-        price
+        price,
+        nativeIs0
       });
     } catch (e) {
       console.warn("Skipping invalid pool while building price board:", e);
@@ -476,7 +606,7 @@ async function refreshPriceDashboard() {
       if (rows.some(r => r.token.toLowerCase() === previous.toLowerCase())) select.value = previous;
     }
     renderPriceRows(rows);
-    renderSelectedPrice(rows);
+    await renderSelectedPrice(rows);
     if (status) status.textContent = rows.length ? `${rows.length} live Native NUMN pool${rows.length === 1 ? "" : "s"} loaded.` : "No Native NUMN pools found.";
   } catch (e) {
     if (status) status.textContent = `Price data unavailable: ${cleanRpcError(e)}`;

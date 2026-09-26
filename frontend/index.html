@@ -150,14 +150,18 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 
 .price-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:12px;margin-top:14px}
 .price-chart-wrap{padding:14px;border:1px solid var(--line);border-radius:18px;background:rgba(4,6,11,.55);overflow:hidden}
-.price-chart{width:100%;height:280px;display:block}
-.price-chart-empty{height:280px;display:grid;place-items:center;text-align:center;color:var(--muted);font-size:12px;border:1px dashed var(--line);border-radius:14px}
+.price-chart{width:100%;height:330px;display:block}
+.price-chart-empty{height:330px;display:grid;place-items:center;text-align:center;color:var(--muted);font-size:12px;border:1px dashed var(--line);border-radius:14px}
 .price-controls{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}
 .price-select{width:100%;background:#121522;color:#fff;border:1px solid var(--line);border-radius:12px;padding:11px;outline:0}
 .price-list{display:grid;gap:8px;margin-top:14px}
 .price-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px;border:1px solid var(--line);border-radius:15px;background:rgba(255,255,255,.035);color:#fff;text-align:left}
 .price-row small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
 .price-row strong{font-size:13px}
+
+.candle-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.candle-title{display:grid;gap:3px}.candle-title span{font-size:10px;color:var(--muted)}
+.candle-ranges{display:flex;gap:5px}.candle-range{border:1px solid var(--line);background:rgba(255,255,255,.045);color:var(--muted);border-radius:9px;padding:6px 9px;font-size:10px;font-weight:850}.candle-range.active{background:rgba(139,124,255,.18);color:#fff;border-color:rgba(139,124,255,.35)}
 .price-note{color:var(--muted);font-size:11px;line-height:1.5;margin-top:10px}
 @media(max-width:800px){.price-grid{grid-template-columns:1fr}}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.side-card{margin:0}}
@@ -283,7 +287,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   <div class="sectionhead">
    <div>
     <h2 style="margin:0">Coin Prices</h2>
-    <div class="small" style="color:#777d90;margin-top:4px">Live prices derived directly from Native NUMN pool reserves</div>
+    <div class="small" style="color:#777d90;margin-top:4px">Live prices + real on-chain candlestick history from Native NUMN pool reserves</div>
    </div>
    <button id="refreshPrices" class="secondary">↻ Refresh</button>
   </div>
@@ -302,7 +306,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
      </select>
     </div>
     <div id="priceChart" style="margin-top:12px"></div>
-    <div class="price-note">Price = NUMN reserve ÷ token reserve, adjusted for token decimals. The chart uses live on-chain snapshots collected by this device; no synthetic market data is displayed.</div>
+    <div class="price-note">Price = NUMN reserve ÷ token reserve, adjusted for token decimals. Candles are built from real on-chain Pair Sync events; no synthetic market data is displayed.</div>
    </div>
 
    <div>
