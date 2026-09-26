@@ -395,27 +395,40 @@ contract NumenNativeRouter is ReentrancyGuard {
         require(amountIn > 0 && tokenIn != tokenOut && to != address(0), "BAD_INPUT");
         require(tokenIn != nativeNUMN && tokenOut != nativeNUMN, "USE_NATIVE");
 
-        uint256 fee = (amountIn * PLATFORM_FEE_BPS) / BPS;
-        if (fee > 0) IERC20(tokenIn).safeTransferFrom(msg.sender, feeRecipient, fee);
-        uint256 net = amountIn - fee;
-        require(net > 0, "FEE_TOO_HIGH");
-
         address pair = factory.getPair(tokenIn, tokenOut);
         require(pair != address(0) && pair.code.length > 0, "PAIR");
         _assertPair(pair, tokenIn, tokenOut);
 
-        uint256 beforeIn = IERC20(tokenIn).balanceOf(pair);
-        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
-        uint256 afterIn = IERC20(tokenIn).balanceOf(pair);
-        require(afterIn >= beforeIn, "TOKEN_BALANCE");
-        uint256 received = afterIn - beforeIn;
-        require(received > 0, "TOKEN_ZERO");
-
+        // Keep fee/transfer accounting in a helper so this function stays
+        // below the EVM stack limit even on non-viaIR compiler paths.
+        uint256 received = _collectTokenInput(tokenIn, pair, amountIn);
         out = quote(received, tokenIn, tokenOut);
         require(out >= amountOutMin, "SLIPPAGE");
         _swap(pair, tokenIn, tokenOut, out, to);
 
         emit SwapTokenForToken(msg.sender, tokenIn, tokenOut, amountIn, out, to);
+    }
+
+    function _collectTokenInput(
+        address tokenIn,
+        address pair,
+        uint256 amountIn
+    ) internal returns (uint256 received) {
+        uint256 fee = (amountIn * PLATFORM_FEE_BPS) / BPS;
+        if (fee > 0) {
+            IERC20(tokenIn).safeTransferFrom(msg.sender, feeRecipient, fee);
+        }
+
+        uint256 net = amountIn - fee;
+        require(net > 0, "FEE_TOO_HIGH");
+
+        uint256 beforeIn = IERC20(tokenIn).balanceOf(pair);
+        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        uint256 afterIn = IERC20(tokenIn).balanceOf(pair);
+        require(afterIn >= beforeIn, "TOKEN_BALANCE");
+
+        received = afterIn - beforeIn;
+        require(received > 0, "TOKEN_ZERO");
     }
 
     function _swap(
