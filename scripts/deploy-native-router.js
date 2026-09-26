@@ -57,6 +57,19 @@ async function main() {
   };
 
   fs.writeFileSync(path.join(__dirname, "..", "DEPLOYMENT-NATIVE-WNUMN-ROUTER.json"), JSON.stringify(manifest, null, 2));
+
+  // Only write the router address into the frontend after the real deployment
+  // receipt has confirmed the address and constructor state.
+  const configPath = path.join(__dirname, "..", "frontend", "config.js");
+  if (fs.existsSync(configPath)) {
+    let configText = fs.readFileSync(configPath, "utf8");
+    configText = configText.replace(
+      /nativeRouter:\s*[^,]+,/,
+      `nativeRouter: "${address}",`
+    );
+    fs.writeFileSync(configPath, configText);
+    console.log("Frontend config updated with the real deployed router:", address);
+  }
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });
