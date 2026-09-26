@@ -43,7 +43,8 @@ const ERC20_ABI = [
   "function decimals() view returns(uint8)",
   "function balanceOf(address) view returns(uint256)",
   "function symbol() view returns(string)",
-  "function name() view returns(string)"
+  "function name() view returns(string)",
+  "function transfer(address,uint256) returns(bool)"
 ];
 
 const NATIVE_ERC20_ABI = [
@@ -62,7 +63,8 @@ const PAIR_ABI = [
   "function totalSupply() view returns(uint256)",
   "function balanceOf(address) view returns(uint256)",
   "function allowance(address,address) view returns(uint256)",
-  "function approve(address,uint256) returns(bool)"
+  "function approve(address,uint256) returns(bool)",
+  "function mint(address) returns(uint256)"
 ];
 
 let provider = null;
@@ -1486,56 +1488,91 @@ async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry
   const tokenC = new ethers.Contract(token, ERC20_ABI, provider);
   const pairC = new ethers.Contract(pair, PAIR_ABI, provider);
 
-  const [evmNativeUser, nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves] =
+  const [evmNativeUser, nativeUser, nativePair, tokenUser, reserves] =
     await Promise.all([
       provider.getBalance(user),
       native.balanceOf(user),
-      native.balanceOf(nativeRouter),
       native.balanceOf(pair),
       tokenC.balanceOf(user),
-      tokenC.allowance(user, nativeRouter),
       pairC.getReserves()
     ]);
 
-  // addLiquidityNUMN is payable and the contract consumes msg.value. The EVM
-  // native balance is therefore the authoritative spendable NUMN balance.
+  // Numen documents native NUMN as an ERC-20-compatible precompile at
+  // 0x...0802. For native-pair liquidity the authoritative token balance is
+  // therefore the precompile balance, not an ERC-20 allowance to the router.
+  if (nativeUser < rawNumN) {
+    throw new Error(`Native NUMN preflight: wallet precompile balance ${ethers.formatEther(nativeUser)} is below ${ethers.formatEther(rawNumN)}.`);
+  }
   if (evmNativeUser < rawNumN) {
-    throw new Error(`Native NUMN preflight: wallet balance ${ethers.formatEther(evmNativeUser)} is below ${ethers.formatEther(rawNumN)}.`);
+    throw new Error(`Native NUMN preflight: wallet EVM balance ${ethers.formatEther(evmNativeUser)} is below ${ethers.formatEther(rawNumN)}.`);
   }
+  const tokenDecimals = await tokenC.decimals();
   if (tokenUser < rawToken) {
-    throw new Error(`Token preflight: wallet balance ${ethers.formatUnits(tokenUser, await tokenC.decimals())} is below the requested amount.`);
-  }
-  if (allowance < rawToken) {
-    throw new Error(`Token preflight: router allowance is ${allowance.toString()}, requested ${rawToken.toString()}.`);
+    throw new Error(`Token preflight: wallet balance ${ethers.formatUnits(tokenUser, tokenDecimals)} is below the requested amount.`);
   }
 
-  // Verify the exact token leg independently. This gives a useful error before
-  // the full router simulation when an ERC-20 transferFrom is the failing leg.
-  const tokenTransfer = new ethers.Contract(token, [
-    "function transferFrom(address,address,uint256) returns(bool)"
-  ], provider);
+  // The deployed router may use payable msg.value for NUMN. Numen's official
+  // developer docs instead expose native NUMN as the ERC-20 precompile, so test
+  // the exact precompile transfer + direct pair mint path before any broadcast.
   try {
-    await tokenTransfer.transferFrom.staticCall(user, pair, rawToken, { from: nativeRouter });
+    await native.transfer.staticCall(pair, rawNumN, { from: user });
   } catch (e) {
-    throw new Error(`Token transferFrom preflight failed: ${cleanRpcError(e)}`);
+    throw new Error(`Native NUMN transfer preflight failed: ${cleanRpcError(e)}`);
   }
 
-  // Verify the full payable router call. No transaction is sent if this fails.
-  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
   try {
-    await router.addLiquidityNUMN.staticCall(
-      token, rawToken, 0, user, expiry, { value: rawNumN, from: user }
-    );
+    await tokenC.transfer.staticCall(pair, rawToken, { from: user });
   } catch (e) {
-    const decoded = cleanRpcError(e);
-    throw new Error(
-      `Native liquidity preflight failed: ${decoded}. ` +
-      `Pair=${shortAddr(pair)}, reserves=${reserves[0].toString()}/${reserves[1].toString()}, ` +
-      `routerNative=${ethers.formatEther(nativeRouterBalance)}, pairNative=${ethers.formatEther(nativePair)}.`
-    );
+    throw new Error(`Token transfer preflight failed: ${cleanRpcError(e)}`);
   }
 
-  return { evmNativeUser, nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves };
+  return { evmNativeUser, nativeUser, nativePair, tokenUser, reserves };
+}
+
+async function addLiquidityDirectNative({ token, pair, rawNumN, rawToken, meta }) {
+  const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, signer);
+  const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
+  const pairC = new ethers.Contract(pair, PAIR_ABI, signer);
+
+  // Preflight the exact three calls before broadcasting. This path is used for
+  // Numen native NUMN pairs because NUMN is exposed as the 0x...0802 ERC-20
+  // precompile; it does not depend on a router payable-value implementation.
+  await native.transfer.staticCall(pair, rawNumN, { from: user });
+  await tokenC.transfer.staticCall(pair, rawToken, { from: user });
+
+  setLiqStatus(`Sending ${meta.symbol} directly to the verified pair…`);
+  const tokenGas = await realSafeGasLimit(tokenC, "transfer", [pair, rawToken]);
+  const tokenTx = await tokenC.transfer(pair, rawToken, { gasLimit: tokenGas });
+  const tokenReceipt = await tokenTx.wait();
+  if (!tokenReceipt || (tokenReceipt.status !== 1n && tokenReceipt.status !== 1)) {
+    throw new Error("Token transfer to pair reverted.");
+  }
+
+  setLiqStatus(`Sending ${ethers.formatEther(rawNumN)} NUMN through the native NUMN precompile…`);
+  const nativeGas = await realSafeGasLimit(native, "transfer", [pair, rawNumN]);
+  const nativeTx = await native.transfer(pair, rawNumN, { gasLimit: nativeGas });
+  const nativeReceipt = await nativeTx.wait();
+  if (!nativeReceipt || (nativeReceipt.status !== 1n && nativeReceipt.status !== 1)) {
+    throw new Error("Native NUMN transfer to pair reverted.");
+  }
+
+  // Confirm both token balances before minting LP shares.
+  const [pairToken, pairNative] = await Promise.all([
+    tokenC.balanceOf(pair),
+    native.balanceOf(pair)
+  ]);
+  if (pairToken < rawToken) throw new Error("Pair token balance did not increase as expected.");
+  if (pairNative < rawNumN) throw new Error("Pair native NUMN balance did not increase as expected.");
+
+  setLiqStatus("Minting LP tokens from the verified on-chain pair…");
+  const mintGas = await realSafeGasLimit(pairC, "mint", [user]);
+  const mintTx = await pairC.mint(user, { gasLimit: mintGas });
+  const mintReceipt = await mintTx.wait();
+  if (!mintReceipt || (mintReceipt.status !== 1n && mintReceipt.status !== 1)) {
+    throw new Error("LP mint transaction reverted.");
+  }
+
+  return mintReceipt;
 }
 
 async function addLiquidity() {
@@ -1544,58 +1581,51 @@ async function addLiquidity() {
     if (!signer) await connect();
 
     const { token, rawNumN, rawToken, meta } = await validateLiquidityInputs();
-
     const pair = await ensurePair(token);
     await verifyNativePair(token, pair);
     const pairCode = await provider.getCode(pair);
-    if (!pairCode || pairCode === "0x") {
-      throw new Error(`Pair ${shortAddr(pair)} has no on-chain contract code.`);
-    }
+    if (!pairCode || pairCode === "0x") throw new Error(`Pair ${shortAddr(pair)} has no on-chain contract code.`);
 
-    const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
-    let allowance = await tokenC.allowance(user, nativeRouter);
-
-    if (allowance < rawToken) {
-      setLiqStatus(`Approve ${meta.symbol} for the real liquidity transaction…`);
-      const approveTx = await tokenC.approve(nativeRouter, rawToken);
-      const approveReceipt = await approveTx.wait();
-      if (!approveReceipt || (approveReceipt.status !== 1n && approveReceipt.status !== 1)) {
-        throw new Error("Token approval transaction reverted.");
-      }
-      allowance = await tokenC.allowance(user, nativeRouter);
-      if (allowance < rawToken) {
-        throw new Error("Token approval was confirmed but the router allowance is still insufficient.");
-      }
-    }
-
-    const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
     const expiry = deadline();
+    let routerPreflightError = null;
 
-    await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
+    // First test the configured live router. If its payable native path reverts,
+    // automatically use the Numen-native ERC20 precompile path below instead of
+    // repeatedly asking the wallet to sign a transaction that will fail.
+    try {
+      const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+      await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
+      const gasLimit = await realSafeGasLimit(
+        router,
+        "addLiquidityNUMN",
+        [token, rawToken, 0, user, expiry],
+        { value: rawNumN }
+      );
 
-    const gasLimit = await realSafeGasLimit(
-      router,
-      "addLiquidityNUMN",
-      [token, rawToken, 0, user, expiry],
-      { value: rawNumN }
-    );
+      setLiqStatus(`Live router ${shortAddr(nativeRouter)} passed preflight. Confirm in wallet…`);
+      const tx = await router.addLiquidityNUMN(
+        token, rawToken, 0, user, expiry, { value: rawNumN, gasLimit }
+      );
+      setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
+      const receipt = await tx.wait();
+      if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Liquidity transaction reverted on-chain.");
+      setLiqStatus("Liquidity added successfully through the live router.", "ok");
+      await syncAfterTransaction(receipt.blockNumber);
+    } catch (e) {
+      routerPreflightError = cleanRpcError(e);
+      console.warn("Configured router native-liquidity path failed; using Numen native precompile fallback:", routerPreflightError);
 
-    setLiqStatus(`Real pair ${shortAddr(pair)} verified. Native liquidity preflight passed. Gas limit ${gasLimit.toString()}. Confirm in wallet…`);
-
-    const tx = await router.addLiquidityNUMN(
-      token, rawToken, 0, user, expiry, { value: rawNumN, gasLimit }
-    );
-
-    setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
-
-    const receipt = await tx.wait();
-    if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
-      throw new Error("Liquidity transaction reverted on-chain.");
+      // Direct pair fallback: Numen native NUMN is an ERC-20-compatible
+      // precompile. Transfer both assets to the real pair and call its real
+      // mint() function. No fake balances, prices, or mock transactions.
+      await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
+      await addLiquidityDirectNative({ token, pair, rawNumN, rawToken, meta });
+      setLiqStatus(
+        `Liquidity added successfully on-chain via the native NUMN pair path. Router preflight was rejected: ${routerPreflightError}`,
+        "ok"
+      );
     }
 
-    setLiqStatus("Liquidity added successfully on-chain.", "ok");
-
-    await syncAfterTransaction(receipt.blockNumber);
     await refreshBalances();
     await refreshTokenBalance();
     await refreshPoolOverview();
