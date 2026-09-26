@@ -41,8 +41,8 @@ contract NumenNativeRouter is ReentrancyGuard {
     event SwapWNUMNForToken(address indexed sender, address indexed token, uint256 wnumNIn, uint256 tokenOut, address indexed to);
     event SwapTokenForWNUMN(address indexed sender, address indexed token, uint256 tokenIn, uint256 wnumNOut, address indexed to);
     event SwapTokenForToken(address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, address to);
-    event LiquidityAdded(address indexed sender, address indexed token, uint256 amount0, uint256 amount1, uint256 liquidity, address indexed to, bool indexed nativePair);
-    event LiquidityRemoved(address indexed sender, address indexed token, uint256 amount0, uint256 amount1, uint256 liquidity, address indexed to, bool indexed nativePair);
+    event LiquidityAdded(address indexed sender, address indexed token, uint256 amount0, uint256 amount1, uint256 liquidity, address indexed to, bool nativePair);
+    event LiquidityRemoved(address indexed sender, address indexed token, uint256 amount0, uint256 amount1, uint256 liquidity, address indexed to, bool nativePair);
 
     constructor(address factory_, address nativeNUMN_, address wnumN_, address feeRecipient_) {
         require(
