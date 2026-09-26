@@ -1,5 +1,5 @@
 {
-  "revision": "2026-09-26",
+  "revision": "2026-09-26-V6",
   "scope": "Numen Mainnet real-only DEX frontend and router source alignment",
   "configuredRouter": "0xFD7323Fa4d5434Db5b110F3e0a6eb79971A41a7C",
   "factory": "0x1125b46b31122cf5b99dfeb4575022df5b0f89b8",
@@ -12,6 +12,9 @@
     "maxEstimatedFeeNUMN": "3"
   },
   "liveRpcVerification": "not available from build container; frontend now verifies router and pair directly against Numen RPC before transactions",
-  "solidityCompilation": "not performed in this build environment; run Hardhat compile before any deployment",
-  "mockData": false
+  "solidityCompilation": "not performed in this build container; GitHub Actions compile step remains authoritative",
+  "mockData": false,
+  "routerVerification": "live-code-and-constructor-state verification; no artifact/live bytecode hash gate",
+  "recoveryRouter": "0xe467874BDe700A039e7e614b9cF25dE0eA9910B5",
+  "priceDashboard": "live Native NUMN pool prices with on-device snapshot charts"
 }
