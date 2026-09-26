@@ -14,8 +14,8 @@ jobs:
         with:
           node-version: 20
 
-      # package-lock is intentionally bootstrapped in this repo so setup-node
-      # does not fail before npm install. npm install resolves/updates it.
+      # Do not use setup-node npm caching here because this repository intentionally
+      # ships without a lockfile; npm install must resolve from package.json.
       - run: npm install --no-audit --no-fund
       - run: npx hardhat compile
       - run: node scripts/source-audit.js
