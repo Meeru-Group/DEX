@@ -2,7 +2,7 @@ const hre = require("hardhat");
 const fs = require("fs");
 const path = require("path");
 
-const FACTORY = process.env.EXISTING_FACTORY || "0x1125b46b31122cF5b99DFeb4575022df5b0f89b8";
+const FACTORY = process.env.EXISTING_FACTORY || "0x1125b46b31122cf5b99dfeb4575022df5b0f89b8";
 const NATIVE_NUMN = "0x0000000000000000000000000000000000000802";
 const WNUMN = process.env.WNUMN_ADDRESS || "0x2c1BE029955c71E07064Fdba793609D719B218CE";
 const FEE_RECIPIENT = process.env.FEE_RECIPIENT || "0x0db8300836bd652c361c4158a8e69167cf33571f";
