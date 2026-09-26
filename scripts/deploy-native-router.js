@@ -16,6 +16,26 @@ function sameAddress(a, b) {
   return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 }
 
+// Solidity embeds immutable constructor values directly into runtime bytecode.
+// Therefore keccak256(artifact.deployedBytecode) is NOT equal to the live
+// runtime bytecode hash. Normalize immutable slots before comparing builds.
+function normalizeRuntimeBytecode(code, immutableReferences = {}) {
+  if (!code || code === "0x") return code;
+  const bytes = code.slice(2).split("");
+  for (const refs of Object.values(immutableReferences || {})) {
+    for (const ref of refs || []) {
+      const start = Number(ref.start) * 2;
+      const length = Number(ref.length) * 2;
+      for (let i = start; i < start + length && i < bytes.length; i++) bytes[i] = "0";
+    }
+  }
+  return "0x" + bytes.join("");
+}
+
+function normalizedRuntimeHash(code, immutableReferences = {}) {
+  return hre.ethers.keccak256(normalizeRuntimeBytecode(code, immutableReferences));
+}
+
 function loadManifest() {
   try {
     if (!fs.existsSync(MANIFEST_PATH)) return null;
@@ -36,7 +56,7 @@ async function waitForReceipt(provider, txHash, timeoutMs = RECEIPT_TIMEOUT_MS) 
   throw new Error(`Timed out waiting for deployment transaction ${txHash} after ${Math.round(timeoutMs / 60000)} minutes.`);
 }
 
-async function readRouterState(address) {
+async function readRouterState(address, immutableReferences = {}) {
   if (!hre.ethers.isAddress(address)) return null;
   const code = await hre.ethers.provider.getCode(address);
   if (!code || code === "0x") return null;
@@ -62,6 +82,7 @@ async function readRouterState(address) {
   return {
     codeBytes: (code.length - 2) / 2,
     codeHash: hre.ethers.keccak256(code),
+    normalizedCodeHash: normalizedRuntimeHash(code, immutableReferences),
     factory,
     nativeNUMN,
     wnumN,
@@ -69,10 +90,10 @@ async function readRouterState(address) {
   };
 }
 
-function assertRouterState(state, address, expectedRuntimeHash = null) {
+function assertRouterState(state, address, expectedNormalizedRuntimeHash = null) {
   if (!state) throw new Error(`Router ${address} has no contract code.`);
-  if (expectedRuntimeHash && state.codeHash.toLowerCase() !== expectedRuntimeHash.toLowerCase()) {
-    throw new Error(`Router bytecode mismatch at ${address}: expected ${expectedRuntimeHash}, got ${state.codeHash}.`);
+  if (expectedNormalizedRuntimeHash && state.normalizedCodeHash.toLowerCase() !== expectedNormalizedRuntimeHash.toLowerCase()) {
+    throw new Error(`Router build mismatch at ${address}: expected normalized runtime ${expectedNormalizedRuntimeHash}, got ${state.normalizedCodeHash}.`);
   }
   if (!sameAddress(state.factory, FACTORY)) throw new Error(`Router factory mismatch at ${address}.`);
   if (!sameAddress(state.nativeNUMN, NATIVE_NUMN)) throw new Error(`Router native NUMN mismatch at ${address}.`);
@@ -131,30 +152,37 @@ async function main() {
 
   const manifest = loadManifest();
   const existing = manifest?.contracts?.nativeWnumNRouter;
+  const recovery = process.env.RECOVERED_ROUTER_ADDRESS;
   const artifact = await hre.artifacts.readArtifact("NumenNativeRouter");
-  const expectedRuntimeHash = hre.ethers.keccak256(artifact.deployedBytecode);
+  const expectedNormalizedRuntimeHash = normalizedRuntimeHash(artifact.deployedBytecode, artifact.immutableReferences);
   console.log("Router version:", ROUTER_VERSION);
-  console.log("Expected runtime bytecode hash:", expectedRuntimeHash);
+  console.log("Expected normalized runtime bytecode hash:", expectedNormalizedRuntimeHash);
 
   // Critical safety check: reuse the recorded router only when its live runtime
   // bytecode matches the currently compiled router version and constructor state.
-  if (existing && hre.ethers.isAddress(existing)) {
+  const candidates = [];
+  if (existing && hre.ethers.isAddress(existing)) candidates.push({ address: existing, txHash: manifest?.deploymentTx || null, blockNumber: manifest?.deploymentBlock ?? null, source: "manifest" });
+  if (recovery && hre.ethers.isAddress(recovery) && !candidates.some((c) => sameAddress(c.address, recovery))) {
+    candidates.push({ address: recovery, txHash: null, blockNumber: null, source: "recovery" });
+  }
+
+  for (const candidate of candidates) {
     try {
-      const state = await readRouterState(existing);
-      assertRouterState(state, existing, expectedRuntimeHash);
-      console.log("Existing verified NumenNativeRouter found:", existing);
+      const state = await readRouterState(candidate.address, artifact.immutableReferences);
+      assertRouterState(state, candidate.address, expectedNormalizedRuntimeHash);
+      console.log(`Verified live NumenNativeRouter found from ${candidate.source}:`, candidate.address);
       console.log("Reusing existing deployment; no new deployment transaction will be sent.");
       writeManifest({
-        address: existing,
-        txHash: manifest.deploymentTx || null,
-        receipt: { blockNumber: manifest.deploymentBlock ?? null },
+        address: candidate.address,
+        txHash: candidate.txHash,
+        receipt: { blockNumber: candidate.blockNumber },
         state,
         reused: true
       });
-      writeFrontendConfig(existing, state.codeHash);
+      writeFrontendConfig(candidate.address, state.codeHash);
       return;
     } catch (e) {
-      console.warn("Recorded router is not a valid live deployment; a new deployment will be attempted:", e.message);
+      console.warn(`Candidate router ${candidate.address} is not a valid live deployment; checking next candidate:`, e.message);
     }
   }
 
@@ -185,8 +213,8 @@ async function main() {
   console.log("NumenNativeRouter:", address);
   console.log("Deployment block:", deploymentReceipt.blockNumber);
 
-  const state = await readRouterState(address);
-  assertRouterState(state, address, expectedRuntimeHash);
+  const state = await readRouterState(address, artifact.immutableReferences);
+  assertRouterState(state, address, expectedNormalizedRuntimeHash);
 
   console.log("Live constructor state verified successfully.");
   console.log(JSON.stringify(state, null, 2));
