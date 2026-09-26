@@ -10,6 +10,7 @@ const MANIFEST_PATH = path.join(__dirname, "..", "DEPLOYMENT-NATIVE-WNUMN-ROUTER
 const CONFIG_PATH = path.join(__dirname, "..", "frontend", "config.js");
 const RECEIPT_TIMEOUT_MS = Number(process.env.DEPLOYMENT_TIMEOUT_MS || 15 * 60 * 1000);
 const POLL_MS = 5000;
+const ROUTER_VERSION = "native-router-v2";
 
 function sameAddress(a, b) {
   return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
@@ -58,29 +59,38 @@ async function readRouterState(address) {
     router.feeRecipient()
   ]);
 
-  return { codeBytes: (code.length - 2) / 2, factory, nativeNUMN, wnumN, feeRecipient };
+  return {
+    codeBytes: (code.length - 2) / 2,
+    codeHash: hre.ethers.keccak256(code),
+    factory,
+    nativeNUMN,
+    wnumN,
+    feeRecipient
+  };
 }
 
-function assertRouterState(state, address) {
+function assertRouterState(state, address, expectedRuntimeHash = null) {
   if (!state) throw new Error(`Router ${address} has no contract code.`);
+  if (expectedRuntimeHash && state.codeHash.toLowerCase() !== expectedRuntimeHash.toLowerCase()) {
+    throw new Error(`Router bytecode mismatch at ${address}: expected ${expectedRuntimeHash}, got ${state.codeHash}.`);
+  }
   if (!sameAddress(state.factory, FACTORY)) throw new Error(`Router factory mismatch at ${address}.`);
   if (!sameAddress(state.nativeNUMN, NATIVE_NUMN)) throw new Error(`Router native NUMN mismatch at ${address}.`);
   if (!sameAddress(state.wnumN, WNUMN)) throw new Error(`Router WNUMN mismatch at ${address}.`);
   if (!sameAddress(state.feeRecipient, FEE_RECIPIENT)) throw new Error(`Router fee recipient mismatch at ${address}.`);
 }
 
-function writeFrontendConfig(address) {
+function writeFrontendConfig(address, runtimeHash) {
   if (!fs.existsSync(CONFIG_PATH)) return;
   let text = fs.readFileSync(CONFIG_PATH, "utf8");
-  const line = `  nativeRouter: "${address}",`;
-  if (/nativeRouter:\s*[^,]+,/.test(text)) {
-    text = text.replace(/nativeRouter:\s*[^,]+,/, line);
-  } else {
-    text = text.replace(/(feeRecipient:\s*[^,]+,)/, `${line}\n$1`);
-  }
+  const routerLine = `  nativeRouter: "${address}",`;
+  const hashLine = `  nativeRouterRuntimeHash: "${runtimeHash}",`;
+  if (/nativeRouter:\s*[^,]+,/.test(text)) text = text.replace(/nativeRouter:\s*[^,]+,/, routerLine);
+  else text = text.replace(/(feeRecipient:\s*[^,]+,)/, `${routerLine}\n$1`);
+  if (/nativeRouterRuntimeHash:\s*[^,]+,/.test(text)) text = text.replace(/nativeRouterRuntimeHash:\s*[^,]+,/, hashLine);
+  else text = text.replace(/(nativeRouter:\s*[^,]+,)/, `$1\n${hashLine}`);
   fs.writeFileSync(CONFIG_PATH, text);
 }
-
 function writeManifest({ address, txHash, receipt, state, reused }) {
   const manifest = {
     network: { name: "Numen Mainnet", chainId: 32026, rpc: "https://rpc.numen-network.org" },
@@ -94,6 +104,8 @@ function writeManifest({ address, txHash, receipt, state, reused }) {
     deploymentTx: txHash || null,
     deploymentBlock: receipt?.blockNumber ?? null,
     routerCodeBytes: state.codeBytes,
+    routerRuntimeHash: state.codeHash,
+    routerVersion: ROUTER_VERSION,
     constructorVerification: {
       factory: state.factory,
       nativeNUMN: state.nativeNUMN,
@@ -119,13 +131,17 @@ async function main() {
 
   const manifest = loadManifest();
   const existing = manifest?.contracts?.nativeWnumNRouter;
+  const artifact = await hre.artifacts.readArtifact("NumenNativeRouter");
+  const expectedRuntimeHash = hre.ethers.keccak256(artifact.deployedBytecode);
+  console.log("Router version:", ROUTER_VERSION);
+  console.log("Expected runtime bytecode hash:", expectedRuntimeHash);
 
-  // Critical safety check: if the recorded router is already live and its
-  // constructor state matches the configured contracts, NEVER deploy another one.
+  // Critical safety check: reuse the recorded router only when its live runtime
+  // bytecode matches the currently compiled router version and constructor state.
   if (existing && hre.ethers.isAddress(existing)) {
     try {
       const state = await readRouterState(existing);
-      assertRouterState(state, existing);
+      assertRouterState(state, existing, expectedRuntimeHash);
       console.log("Existing verified NumenNativeRouter found:", existing);
       console.log("Reusing existing deployment; no new deployment transaction will be sent.");
       writeManifest({
@@ -135,7 +151,7 @@ async function main() {
         state,
         reused: true
       });
-      writeFrontendConfig(existing);
+      writeFrontendConfig(existing, state.codeHash);
       return;
     } catch (e) {
       console.warn("Recorded router is not a valid live deployment; a new deployment will be attempted:", e.message);
@@ -170,13 +186,13 @@ async function main() {
   console.log("Deployment block:", deploymentReceipt.blockNumber);
 
   const state = await readRouterState(address);
-  assertRouterState(state, address);
+  assertRouterState(state, address, expectedRuntimeHash);
 
   console.log("Live constructor state verified successfully.");
   console.log(JSON.stringify(state, null, 2));
 
   writeManifest({ address, txHash: tx.hash, receipt: deploymentReceipt, state, reused: false });
-  writeFrontendConfig(address);
+  writeFrontendConfig(address, state.codeHash);
   console.log("Frontend config updated with verified router:", address);
 }
 

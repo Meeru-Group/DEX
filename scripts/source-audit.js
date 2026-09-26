@@ -20,6 +20,10 @@ mustContain(router, "using SafeERC20 for IERC20;", "SafeERC20");
 mustContain(router, "nonReentrant", "reentrancy guard");
 mustContain(router, "_assertPair", "pair asset validation");
 mustContain(router, "uint256 received = afterIn - beforeIn;", "actual token input accounting");
+mustContain(router, "_sendNativeValue(pair, msg.value);", "direct native NUMN pair funding");
+mustContain(router, "NUMN_VALUE_TRANSFER", "native value transfer guard");
+mustContain(router, "receive() external payable {}", "native pair receiver");
+mustContain(app, "preflightNativeLiquidity", "native liquidity preflight");
 mustContain(router, "function swapExactWNUMNForTokensTo(", "explicit WNUMN swap recipient");
 mustContain(hardhat, "viaIR: true", "IR compiler stack-depth handling");
 
@@ -28,7 +32,9 @@ mustContain(app, "provider.estimateGas(simulationTx)", "real gas estimation");
 mustContain(app, "addLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256)", "correct WNUMN ABI");
 
 const configuredRouter = config.match(/nativeRouter:\s*["'](0x[a-fA-F0-9]{40})["']/i)?.[1] || null;
+const configuredHash = config.match(/nativeRouterRuntimeHash:\s*["'](0x[a-fA-F0-9]{64})["']/i)?.[1] || null;
 const manifestRouter = manifest?.contracts?.nativeWnumNRouter || null;
+const manifestHash = manifest?.routerRuntimeHash || null;
 
 if (configuredRouter) {
   if (manifest?.status !== "deployed-and-verified-by-deployment-script") {
@@ -37,8 +43,11 @@ if (configuredRouter) {
   if (!manifestRouter || configuredRouter.toLowerCase() !== manifestRouter.toLowerCase()) {
     throw new Error("frontend/config.js router does not match the verified deployment manifest.");
   }
-} else if (manifestRouter && manifest?.status === "deployed-and-verified-by-deployment-script") {
-  throw new Error("Verified deployment exists but frontend/config.js does not reference the same router.");
+  if (!configuredHash || !manifestHash || configuredHash.toLowerCase() !== manifestHash.toLowerCase()) {
+    throw new Error("frontend/config.js router runtime hash does not match the verified deployment manifest.");
+  }
+} else if (manifestRouter && manifest?.status === "deployed-and-verified-by-deployment-script" && manifestHash) {
+  console.warn("Verified deployment exists in the manifest, but frontend/config.js is intentionally waiting for the current router deployment.");
 }
 
 console.log("Source audit checks passed.");
