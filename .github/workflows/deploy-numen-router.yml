@@ -9,6 +9,7 @@ permissions:
 jobs:
   deploy-router:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,10 +36,11 @@ jobs:
           fi
           echo "DEPLOYER_PRIVATE_KEY is present (value hidden)."
 
-      - name: Deploy and verify constructor state
+      - name: Deploy or reuse verified router
         env:
           DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
           NUMEN_RPC: https://rpc.numen-network.org
+          DEPLOYMENT_TIMEOUT_MS: 900000
         run: npm run deploy-native
 
       - name: Commit real deployment manifest and frontend config
