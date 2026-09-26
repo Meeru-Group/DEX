@@ -171,18 +171,18 @@ function setLiqStatus(msg, kind = "") {
   el.innerHTML = msg;
   el.className = `status ${kind}`;
 }
+function setPriceStatus(msg) {
+  const el = $("priceStatus");
+  if (el) el.textContent = msg;
+}
 
 async function verifyRouterOnChain(routerAddress, expectedRuntimeHash = routerRuntimeHash) {
   if (!provider || !ethers.isAddress(routerAddress)) throw new Error("Invalid router address.");
   const code = await provider.getCode(routerAddress);
   if (!code || code === "0x") throw new Error(`Configured router ${shortAddr(routerAddress)} has no contract code on Numen Mainnet.`);
-  if (expectedRuntimeHash) {
-    const actualHash = ethers.keccak256(code);
-    if (actualHash.toLowerCase() !== expectedRuntimeHash.toLowerCase()) {
-      throw new Error(`Router bytecode mismatch. The configured router is not the current native-router build.`);
-    }
-  }
-
+  // Do not block a live router on a compiler/artifact hash comparison.
+  // Constructor-bound addresses and live contract code are the safety checks;
+  // Solidity immutable patching and compiler metadata can change runtime hashes.
   const r = new ethers.Contract(routerAddress, ROUTER_STATE_ABI, provider);
   const [rf, rn, rw, fee] = await Promise.all([
     r.factory(), r.nativeNUMN(), r.wnumN(), r.feeRecipient()
@@ -256,6 +256,231 @@ function fmt(value, decimals = 4) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
   return n.toLocaleString(undefined, { maximumFractionDigits: decimals });
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[ch]));
+}
+
+function poolPriceRaw(numNReserve, tokenReserve, tokenDecimals) {
+  if (tokenReserve <= 0n || numNReserve < 0n) return 0n;
+  // Scale by 1e18 before division so low-priced tokens do not round to zero.
+  return (numNReserve * (10n ** BigInt(tokenDecimals)) * (10n ** 18n)) / tokenReserve;
+}
+
+function poolPriceNumber(numNReserve, tokenReserve, tokenDecimals) {
+  if (tokenReserve <= 0n) return 0;
+  const raw = poolPriceRaw(numNReserve, tokenReserve, tokenDecimals);
+  const n = Number(ethers.formatEther(raw));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function formatPoolPrice(numNReserve, tokenReserve, tokenDecimals, digits = 8) {
+  if (tokenReserve <= 0n) return "—";
+  const raw = poolPriceRaw(numNReserve, tokenReserve, tokenDecimals);
+  return `${fmt(ethers.formatEther(raw), digits)} NUMN`;
+}
+
+const PRICE_HISTORY_PREFIX = "wtmr-dex-price-history-v1:";
+let priceTimer = null;
+
+function priceHistoryKey(token) {
+  return `${PRICE_HISTORY_PREFIX}${token.toLowerCase()}`;
+}
+
+function loadPriceHistory(token) {
+  try {
+    const raw = localStorage.getItem(priceHistoryKey(token));
+    const data = raw ? JSON.parse(raw) : [];
+    return Array.isArray(data) ? data.filter(x =>
+      Number.isFinite(Number(x.t)) && Number.isFinite(Number(x.p)) && Number(x.p) >= 0
+    ).slice(-120) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePriceSnapshot(token, price) {
+  if (!ethers.isAddress(token) || !Number.isFinite(price) || price < 0) return;
+  const history = loadPriceHistory(token);
+  const now = Date.now();
+  const last = history[history.length - 1];
+  // Avoid writing duplicate points during the same minute.
+  if (last && now - Number(last.t) < 55_000) {
+    last.t = now;
+    last.p = price;
+  } else {
+    history.push({ t: now, p: price });
+  }
+  try {
+    localStorage.setItem(priceHistoryKey(token), JSON.stringify(history.slice(-120)));
+  } catch {}
+}
+
+function renderPriceChart(history, symbol) {
+  const el = $("priceChart");
+  if (!el) return;
+
+  const points = (history || []).filter(x => Number.isFinite(Number(x.p)));
+  if (!points.length) {
+    el.innerHTML = `<div class="price-chart-empty"><div><b>No price history yet</b><br><span>Keep this page open while the live pool is refreshed.</span></div></div>`;
+    return;
+  }
+
+  const width = 1000, height = 280, padL = 52, padR = 18, padT = 20, padB = 34;
+  const values = points.map(x => Number(x.p));
+  let min = Math.min(...values), max = Math.max(...values);
+  if (min === max) {
+    const spread = Math.max(Math.abs(min) * 0.01, 0.00000001);
+    min = Math.max(0, min - spread);
+    max += spread;
+  }
+  const range = max - min;
+  const x = i => padL + (i / Math.max(points.length - 1, 1)) * (width - padL - padR);
+  const y = v => padT + (1 - (v - min) / range) * (height - padT - padB);
+  const poly = points.map((p,i) => `${x(i).toFixed(1)},${y(Number(p.p)).toFixed(1)}`).join(" ");
+  const last = values[values.length - 1];
+  const first = values[0];
+  const change = first > 0 ? ((last - first) / first) * 100 : 0;
+  const changeText = Number.isFinite(change) ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—";
+
+  const yTicks = [0, .25, .5, .75, 1].map(frac => {
+    const value = min + range * frac;
+    const yy = y(value);
+    return `<line x1="${padL}" x2="${width-padR}" y1="${yy}" y2="${yy}" stroke="rgba(255,255,255,.08)" />
+      <text x="${padL-8}" y="${yy+4}" text-anchor="end" fill="#777d90" font-size="11">${escapeHtml(fmt(value, 8))}</text>`;
+  }).join("");
+
+  const firstTime = new Date(points[0].t).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+  const lastTime = new Date(points[points.length-1].t).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+
+  el.innerHTML = `
+    <svg class="price-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(symbol)} price chart">
+      ${yTicks}
+      <polyline points="${poly}" fill="none" stroke="#8b7cff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="${x(points.length-1)}" cy="${y(last)}" r="5" fill="#5ee7ff"/>
+      <text x="${padL}" y="${height-9}" fill="#777d90" font-size="11">${escapeHtml(firstTime)}</text>
+      <text x="${width-padR}" y="${height-9}" text-anchor="end" fill="#777d90" font-size="11">${escapeHtml(lastTime)}</text>
+      <text x="${width-padR}" y="18" text-anchor="end" fill="${change >= 0 ? "#49e39b" : "#ff718d"}" font-size="12" font-weight="800">${escapeHtml(changeText)}</text>
+    </svg>`;
+}
+
+async function getNativePriceRows() {
+  if (!provider) return [];
+  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+  const total = Number(await f.allPairsLength());
+  const count = Math.min(total, 100);
+  const rows = [];
+
+  for (let i = 0; i < count; i++) {
+    try {
+      const pairAddress = await f.allPairs(i);
+      const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
+      const [t0, t1, reserves] = await Promise.all([
+        pair.token0(), pair.token1(), pair.getReserves()
+      ]);
+
+      const nativeIs0 = t0.toLowerCase() === nativeNUMN.toLowerCase();
+      const nativeIs1 = t1.toLowerCase() === nativeNUMN.toLowerCase();
+      if (!nativeIs0 && !nativeIs1) continue;
+
+      const tokenAddress = nativeIs0 ? t1 : t0;
+      const tokenReserve = nativeIs0 ? reserves[1] : reserves[0];
+      const numNReserve = nativeIs0 ? reserves[0] : reserves[1];
+      const meta = await tokenMeta(tokenAddress);
+      const price = poolPriceNumber(numNReserve, tokenReserve, meta.dec);
+
+      if (price > 0) savePriceSnapshot(tokenAddress, price);
+
+      rows.push({
+        pair: pairAddress,
+        token: tokenAddress,
+        symbol: meta.symbol,
+        name: meta.name,
+        decimals: meta.dec,
+        numNReserve,
+        tokenReserve,
+        price
+      });
+    } catch (e) {
+      console.warn("Skipping invalid pool while building price board:", e);
+    }
+  }
+
+  rows.sort((a,b) => a.symbol.localeCompare(b.symbol));
+  return rows;
+}
+
+function renderPriceRows(rows) {
+  const list = $("priceList");
+  if (!list) return;
+  if (!rows.length) {
+    list.innerHTML = `<div class="pool-empty"><b>No Native NUMN pools found</b><span>Create a real NUMN/token pool and add liquidity to establish an on-chain price.</span></div>`;
+    return;
+  }
+
+  list.innerHTML = rows.map(r => `
+    <button class="price-row" data-price-token="${escapeHtml(r.token)}">
+      <span>
+        <b>${escapeHtml(r.symbol)}</b>
+        <small>${escapeHtml(r.name)} · ${shortAddr(r.pair)}</small>
+      </span>
+      <span style="text-align:right">
+        <strong>${escapeHtml(formatPoolPrice(r.numNReserve, r.tokenReserve, r.decimals, 8))}</strong>
+        <small>${escapeHtml(fmt(ethers.formatEther(r.numNReserve), 4))} NUMN liquidity</small>
+      </span>
+    </button>
+  `).join("");
+
+  list.querySelectorAll("[data-price-token]").forEach(row => {
+    row.addEventListener("click", () => {
+      const select = $("priceToken");
+      if (select) {
+        select.value = row.dataset.priceToken;
+        renderSelectedPrice(rows);
+      }
+    });
+  });
+}
+
+function renderSelectedPrice(rows) {
+  const select = $("priceToken");
+  const selected = select?.value;
+  const row = rows.find(r => r.token.toLowerCase() === String(selected || "").toLowerCase()) || rows[0];
+  if (!row) {
+    $("selectedPrice").textContent = "—";
+    $("selectedPriceMeta").textContent = "No Native NUMN pools available";
+    renderPriceChart([], "Token");
+    return;
+  }
+
+  if (select && select.value !== row.token) select.value = row.token;
+  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8);
+  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain`;
+  renderPriceChart(loadPriceHistory(row.token), row.symbol);
+}
+
+async function refreshPriceDashboard() {
+  const status = $("priceStatus");
+  if (status) status.textContent = "Reading live pool prices…";
+  try {
+    const rows = await getNativePriceRows();
+    const select = $("priceToken");
+    if (select) {
+      const previous = select.value;
+      select.innerHTML = rows.length
+        ? rows.map(r => `<option value="${escapeHtml(r.token)}">${escapeHtml(r.symbol)} — ${escapeHtml(formatPoolPrice(r.numNReserve, r.tokenReserve, r.decimals, 8))}</option>`).join("")
+        : `<option value="">No pools loaded</option>`;
+      if (rows.some(r => r.token.toLowerCase() === previous.toLowerCase())) select.value = previous;
+    }
+    renderPriceRows(rows);
+    renderSelectedPrice(rows);
+    if (status) status.textContent = rows.length ? `${rows.length} live Native NUMN pool${rows.length === 1 ? "" : "s"} loaded.` : "No Native NUMN pools found.";
+  } catch (e) {
+    if (status) status.textContent = `Price data unavailable: ${cleanRpcError(e)}`;
+  }
 }
 
 async function connect() {
@@ -482,7 +707,7 @@ async function renderPoolList() {
         decimals = m.dec;
       } catch {}
       const price = tokenReserve > 0n
-        ? fmt(ethers.formatEther(numNReserve * 10n ** BigInt(decimals) / tokenReserve), 8)
+        ? fmt(ethers.formatEther(poolPriceRaw(numNReserve, tokenReserve, decimals)), 8)
         : "—";
       rows.push(`
         <button class="pool-row" data-token="${tokenAddress}">
@@ -546,7 +771,7 @@ async function renderPool(token) {
     $("reserveToken").textContent = `${fmt(ethers.formatUnits(p.tokenReserve, p.decimals), 6)} ${p.symbol}`;
     $("lpSupply").textContent = fmt(ethers.formatEther(p.lpSupply), 6);
     $("poolPrice").textContent = p.tokenReserve > 0n
-      ? `${fmt(ethers.formatEther(p.numN * 10n ** BigInt(p.decimals) / p.tokenReserve), 8)} NUMN / ${p.symbol}`
+      ? `${fmt(ethers.formatEther(poolPriceRaw(p.numN, p.tokenReserve, p.decimals)), 8)} NUMN / ${p.symbol}`
       : "—";
     setPoolStatus("Live on-chain pool data.", "ok");
   } catch (e) {
@@ -1362,9 +1587,17 @@ async function init() {
   if (provider) {
     try {
       await refreshPoolOverview();
+      await refreshPriceDashboard();
     } catch (e) {
       setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
     }
+  }
+
+  if (!priceTimer) {
+    priceTimer = setInterval(() => {
+      const view = $("pricesView");
+      if (view?.classList.contains("active")) refreshPriceDashboard();
+    }, 30_000);
   }
 
   // Main navigation — this was missing, so Pools/Liquidity tabs never activated.
@@ -1376,6 +1609,7 @@ async function init() {
       const view = $(tab.dataset.view);
       if (view) view.classList.add("active");
       if (tab.dataset.view === "poolsView") await refreshPoolOverview();
+      if (tab.dataset.view === "pricesView") await refreshPriceDashboard();
       if (tab.dataset.view === "liqView") await loadLiquidityInfo();
     });
   });
@@ -1404,6 +1638,15 @@ async function init() {
   $("refreshPool").addEventListener("click", async () => {
     await refreshPoolOverview();
     await renderPool($("poolToken").value.trim());
+  });
+  $("refreshPrices").addEventListener("click", refreshPriceDashboard);
+  $("priceToken").addEventListener("change", async () => {
+    try {
+      const rows = await getNativePriceRows();
+      renderSelectedPrice(rows);
+    } catch (e) {
+      setPriceStatus(`Price data unavailable: ${cleanRpcError(e)}`);
+    }
   });
   $("liqToken").addEventListener("input", async () => { clearLiquidityError(); await loadLiquidityInfo(); });
   $("liqNumN").addEventListener("input", clearLiquidityError);

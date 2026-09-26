@@ -147,6 +147,19 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 .pool-hero{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.pool-stat{padding:15px;border:1px solid var(--line);border-radius:17px;background:rgba(255,255,255,.035)}.pool-stat span{display:block;color:var(--muted);font-size:11px}.pool-stat b{display:block;margin-top:5px}.pool-list{display:grid;gap:8px;margin-top:14px}.pool-row{width:100%;display:flex;justify-content:space-between;align-items:center;gap:14px;text-align:left;padding:14px;border:1px solid var(--line);background:rgba(255,255,255,.035);color:#fff;border-radius:16px}.pool-row:hover{border-color:rgba(139,124,255,.35);background:rgba(139,124,255,.07)}.pool-row span{display:grid;gap:4px}.pool-row span:last-child{text-align:right}.pool-row small{color:var(--muted);font-size:10px}.pool-empty{display:grid;gap:5px;padding:18px;margin-top:12px;border:1px dashed var(--line);border-radius:16px;color:var(--muted);font-size:12px}.pool-empty b{color:#fff}.pool-more{text-align:center;color:var(--muted);font-size:10px;padding:8px}
 .footer{text-align:center;color:#62687a;font-size:11px;margin-top:30px}
 .links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}.links a{color:#9e96ff;text-decoration:none;font-size:11px}
+
+.price-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:12px;margin-top:14px}
+.price-chart-wrap{padding:14px;border:1px solid var(--line);border-radius:18px;background:rgba(4,6,11,.55);overflow:hidden}
+.price-chart{width:100%;height:280px;display:block}
+.price-chart-empty{height:280px;display:grid;place-items:center;text-align:center;color:var(--muted);font-size:12px;border:1px dashed var(--line);border-radius:14px}
+.price-controls{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}
+.price-select{width:100%;background:#121522;color:#fff;border:1px solid var(--line);border-radius:12px;padding:11px;outline:0}
+.price-list{display:grid;gap:8px;margin-top:14px}
+.price-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px;border:1px solid var(--line);border-radius:15px;background:rgba(255,255,255,.035);color:#fff;text-align:left}
+.price-row small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+.price-row strong{font-size:13px}
+.price-note{color:var(--muted);font-size:11px;line-height:1.5;margin-top:10px}
+@media(max-width:800px){.price-grid{grid-template-columns:1fr}}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.side-card{margin:0}}
 @media(max-width:650px){
  .nav{height:68px}.network{display:none}main{padding-top:15px}.hero{padding:20px 0}.hero h1{font-size:51px}.stats{grid-template-columns:1fr}.side{display:block}.amount{font-size:28px}.grid,.grid3,.pool-hero{grid-template-columns:1fr}.card{border-radius:22px}.tabs{position:sticky;top:8px;z-index:5}
@@ -174,6 +187,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <div class="tabs">
  <button class="navtab active" data-view="swapView">Swap</button>
  <button class="navtab" data-view="poolsView">Pools</button>
+ <button class="navtab" data-view="pricesView">Prices</button>
  <button class="navtab" data-view="liqView">Liquidity</button>
 </div>
 
@@ -260,6 +274,53 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   <div id="poolList" class="pool-list"></div>
   <button id="createPool" class="primary">Create Native NUMN / Token Pool</button>
   <div class="notice">Pool creation is permissionless and creates a real on-chain pair. A new pool has no liquidity until liquidity is supplied.</div>
+ </div>
+</section>
+
+
+<section id="pricesView" class="view">
+ <div class="card">
+  <div class="sectionhead">
+   <div>
+    <h2 style="margin:0">Coin Prices</h2>
+    <div class="small" style="color:#777d90;margin-top:4px">Live prices derived directly from Native NUMN pool reserves</div>
+   </div>
+   <button id="refreshPrices" class="secondary">↻ Refresh</button>
+  </div>
+  <div id="priceStatus" class="status" style="margin-top:8px">Loading live pool prices…</div>
+
+  <div class="price-grid">
+   <div class="price-chart-wrap">
+    <div class="sectionhead">
+     <div>
+      <div class="label">Selected pool price</div>
+      <div style="font-size:24px;font-weight:900;margin-top:4px" id="selectedPrice">—</div>
+      <div class="small" style="color:#777d90;margin-top:3px" id="selectedPriceMeta">—</div>
+     </div>
+     <select id="priceToken" class="price-select" style="max-width:220px">
+      <option value="">No pools loaded</option>
+     </select>
+    </div>
+    <div id="priceChart" style="margin-top:12px"></div>
+    <div class="price-note">Price = NUMN reserve ÷ token reserve, adjusted for token decimals. The chart uses live on-chain snapshots collected by this device; no synthetic market data is displayed.</div>
+   </div>
+
+   <div>
+    <div class="card" style="padding:14px">
+     <div class="label">Market data</div>
+     <div class="metric"><span>Network</span><strong>Numen Mainnet</strong></div>
+     <div class="metric"><span>Chain ID</span><strong>32026</strong></div>
+     <div class="metric"><span>Price source</span><strong>On-chain pools</strong></div>
+     <div class="metric"><span>Currency</span><strong>NUMN</strong></div>
+     <div class="notice">External market price feeds are not used when they do not provide a verified NUMN market price. CoinGecko currently marks NUMN as preview-only, so this DEX shows pool-implied prices instead.</div>
+    </div>
+   </div>
+  </div>
+
+  <div class="sectionhead" style="margin-top:20px">
+   <div><h3 style="margin:0">All Native NUMN Pool Prices</h3><div class="small" style="color:#777d90;margin-top:4px">Current on-chain price for every discovered NUMN/token pool</div></div>
+  </div>
+  <div id="priceList" class="price-list"></div>
  </div>
 </section>
 
