@@ -1,4 +1,6 @@
-const { chainId, chainName, rpc, explorer, factory, nativeNUMN, wnumN, nativeRouter, feeRecipient, platformFeeBps, ammFeeBps } = DEX_CONFIG;
+const { chainId, chainName, rpc, explorer, factory, nativeNUMN, wnumN, feeRecipient, platformFeeBps, ammFeeBps } = DEX_CONFIG;
+let nativeRouter = DEX_CONFIG.nativeRouter || null;
+const DEPLOYMENT_MANIFEST = "/DEPLOYMENT-NATIVE-WNUMN-ROUTER.json";
 
 const FACTORY_ABI = [
   "function createPair(address,address) returns(address)",
@@ -152,6 +154,36 @@ function setLiqStatus(msg, kind = "") {
   if (!el) return;
   el.innerHTML = msg;
   el.className = `status ${kind}`;
+}
+
+async function resolveNativeRouter() {
+  if (nativeRouter && ethers.isAddress(nativeRouter)) return nativeRouter;
+
+  // The deployment script writes the real router address only after a
+  // successful on-chain receipt. This lets the frontend consume that
+  // verified manifest without ever inventing an address.
+  try {
+    const response = await fetch(`${DEPLOYMENT_MANIFEST}?t=${Date.now()}`, {
+      cache: "no-store",
+      headers: { "Accept": "application/json" }
+    });
+    if (!response.ok) return null;
+
+    const manifest = await response.json();
+    const candidate = manifest?.contracts?.nativeWnumNRouter;
+    if (
+      manifest?.status === "deployed-and-verified-by-deployment-script" &&
+      candidate &&
+      ethers.isAddress(candidate)
+    ) {
+      nativeRouter = candidate;
+      return nativeRouter;
+    }
+  } catch (_) {
+    // Keep read-only mode working when the manifest is not published yet.
+  }
+
+  return null;
 }
 
 function routerReady() {
@@ -1159,14 +1191,19 @@ async function removeLiquidity() {
 }
 
 async function init() {
-  $("routerAddress").textContent = nativeRouter ? shortAddr(nativeRouter) : "Not deployed / not configured";
+  await resolveNativeRouter();
+
+  $("routerAddress").textContent = nativeRouter ? shortAddr(nativeRouter) : "Deployment required";
   $("routerLink").href = nativeRouter ? explorerAddress(nativeRouter) : "#";
   $("factoryLink").href = explorerAddress(factory);
   $("feeLink").href = explorerAddress(feeRecipient);
   $("networkBadge").textContent = `${chainName} • ${chainId}`;
 
   if (!routerReady()) {
-    setStatus("Native NUMN router is not configured.", "error");
+    setStatus(
+      "Native NUMN router deployment is pending. Read-only pool data remains live.",
+      "error"
+    );
   }
 
   // Read-only provider: Pools/Liquidity can load without connecting a wallet.
