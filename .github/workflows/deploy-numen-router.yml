@@ -44,7 +44,7 @@ jobs:
           # Previous run successfully mined this router but failed only because
           # immutable constructor bytes were compared against the raw artifact hash.
           # Re-check it on-chain before considering a new deployment.
-          RECOVERED_ROUTER_ADDRESS: "0xbdbDe67f7Dde89cac3D4bf69D4a38da032440C48"
+          RECOVERED_ROUTER_ADDRESS: "0xe467874BDe700A039e7e614b9cF25dE0eA9910B5"
         run: npm run deploy-native
 
       - name: Commit real deployment manifest and frontend config
