@@ -624,8 +624,12 @@ async function executeSwap() {
 
       if (allowance < raw) {
         setStatus(`Approve ${m.symbol} in your wallet…`);
-        const approval = await tokenC.approve(nativeRouter, raw);
-        await approval.wait();
+        await approveWithSafeGas(
+          tokenC,
+          nativeRouter,
+          raw,
+          (message) => setStatus(`Approve ${m.symbol}: ${message}`)
+        );
       }
 
       setStatus(`Confirm ${m.symbol} → NUMN swap in your wallet…`);
@@ -801,6 +805,31 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   }
 
   return gasLimit;
+}
+
+async function approveWithSafeGas(contract, spender, amount, statusFn = null) {
+  if (!provider || !signer || !user) {
+    throw new Error("Connect the wallet before token approval.");
+  }
+
+  const gasLimit = await realSafeGasLimit(
+    contract,
+    "approve",
+    [spender, amount]
+  );
+
+  if (typeof statusFn === "function") {
+    statusFn(`Confirm token approval in your wallet… Gas limit ${gasLimit.toString()}.`);
+  }
+
+  const tx = await contract.approve(spender, amount, { gasLimit });
+  const receipt = await tx.wait();
+
+  if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) {
+    throw new Error("Token approval transaction reverted.");
+  }
+
+  return receipt;
 }
 
 async function factoryGetNativePair(token) {
@@ -1002,11 +1031,12 @@ async function addLiquidity() {
 
     if (allowance < rawToken) {
       setLiqStatus(`Approve ${meta.symbol} for the real liquidity transaction…`);
-      const approveTx = await tokenC.approve(nativeRouter, rawToken);
-      const approveReceipt = await approveTx.wait();
-      if (!approveReceipt || (approveReceipt.status !== 1n && approveReceipt.status !== 1)) {
-        throw new Error("Token approval transaction reverted.");
-      }
+      await approveWithSafeGas(
+        tokenC,
+        nativeRouter,
+        rawToken,
+        (message) => setLiqStatus(`Approve ${meta.symbol}: ${message}`)
+      );
       allowance = await tokenC.allowance(user, nativeRouter);
       if (allowance < rawToken) {
         throw new Error("Token approval was confirmed but the router allowance is still insufficient.");
@@ -1145,8 +1175,12 @@ async function removeLiquidity() {
 
     if (allowance < lpRaw) {
       setLiqStatus("Approve LP tokens in your wallet…");
-      const a = await pair.approve(nativeRouter, lpRaw);
-      await a.wait();
+      await approveWithSafeGas(
+        pair,
+        nativeRouter,
+        lpRaw,
+        (message) => setLiqStatus(`Approve LP tokens: ${message}`)
+      );
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
