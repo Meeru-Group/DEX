@@ -72,3 +72,8 @@ Before mainnet deployment:
 7. test with controlled real amounts on mainnet
 
 Never bypass a reverted live precheck.
+### V11 compile fix (Solidity 0.8.24 stack depth)
+- `NumenNativeRouter.sol` hit `Stack too deep` at `SwapTokenForToken` emission under the legacy code generator.
+- Hardhat is now configured for Solidity `0.8.24` with optimizer (`runs: 200`) and `viaIR: true`, which uses Solidity's IR pipeline/stack-limit handling instead of relying on the legacy stack allocator.
+- The event ABI was preserved; no mock state, balances, pools, or transactions were introduced.
+- GitHub Actions remains the authoritative clean-environment compile check; local dependency installation in this environment timed out, so no local compile success is claimed.
