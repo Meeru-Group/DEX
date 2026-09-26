@@ -11,7 +11,15 @@ async function main() {
   const network = await hre.ethers.provider.getNetwork();
   if (network.chainId !== 32026n) throw new Error(`Wrong network: expected 32026, got ${network.chainId}`);
 
-  const [deployer] = await hre.ethers.getSigners();
+  if (!process.env.DEPLOYER_PRIVATE_KEY) {
+    throw new Error("DEPLOYER_PRIVATE_KEY is not available to this GitHub Actions job. Add it under GitHub Settings > Secrets and variables > Actions. A Cloudflare secret is not visible to GitHub Actions.");
+  }
+
+  const signers = await hre.ethers.getSigners();
+  if (!signers.length || !signers[0]) {
+    throw new Error("No deployer signer is configured. Check GitHub Actions secret DEPLOYER_PRIVATE_KEY.");
+  }
+  const deployer = signers[0];
   const deployerAddress = await deployer.getAddress();
   console.log("Deployer:", deployerAddress);
   console.log("NUMN balance:", hre.ethers.formatEther(await hre.ethers.provider.getBalance(deployer)));
