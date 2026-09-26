@@ -17,11 +17,12 @@ const ROUTER_ABI = [
   "function quote(uint256,address,address) view returns(uint256)",
   "function addLiquidityNUMN(address,uint256,uint256,address,uint256) payable returns(uint256)",
   "function removeLiquidityNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
-  "function addLiquidityWNUMN(address,uint256,uint256,address,uint256) returns(uint256)",
+  "function addLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256)",
   "function removeLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
   "function swapExactNUMNForTokens(uint256,address,address,uint256) payable returns(uint256)",
   "function swapExactTokensForNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactWNUMNForTokens(uint256,uint256,address,uint256) returns(uint256)",
+  "function swapExactWNUMNForTokensTo(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForWNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
   "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)"
 ];
@@ -723,10 +724,16 @@ async function validateLiquidityInputs() {
 async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   const populated = await contract[method].populateTransaction(...args, overrides);
 
-  // Exact on-chain simulation. If this reverts, do not ask the wallet to sign.
-  await provider.call(populated);
+  // IMPORTANT: provider.call/eth_estimateGas must simulate from the connected
+  // wallet. Without `from`, some EVM clients simulate as the zero address and
+  // legitimate transferFrom/allowance calls revert.
+  if (!user) throw new Error("Connect the wallet before gas estimation.");
+  const simulationTx = { ...populated, from: user };
 
-  let estimated = await provider.estimateGas(populated);
+  // Exact on-chain simulation. If this reverts, do not ask the wallet to sign.
+  await provider.call(simulationTx);
+
+  let estimated = await provider.estimateGas(simulationTx);
   let latest = null;
   try { latest = await provider.getBlock("latest"); } catch {}
   const blockGasLimit = latest?.gasLimit ? BigInt(latest.gasLimit) : null;
@@ -738,7 +745,7 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
     let found = null;
     for (const cap of probes) {
       try {
-        const txForProbe = { ...populated, gas: ethers.toBeHex(cap) };
+        const txForProbe = { ...simulationTx, gas: ethers.toBeHex(cap) };
         const raw = await provider.send("eth_estimateGas", [txForProbe]);
         const n = BigInt(raw);
         if (n > 0n && n <= cap) {
@@ -1152,8 +1159,8 @@ async function removeLiquidity() {
 }
 
 async function init() {
-  $("routerAddress").textContent = shortAddr(nativeRouter);
-  $("routerLink").href = explorerAddress(nativeRouter);
+  $("routerAddress").textContent = nativeRouter ? shortAddr(nativeRouter) : "Not deployed / not configured";
+  $("routerLink").href = nativeRouter ? explorerAddress(nativeRouter) : "#";
   $("factoryLink").href = explorerAddress(factory);
   $("feeLink").href = explorerAddress(feeRecipient);
   $("networkBadge").textContent = `${chainName} • ${chainId}`;
