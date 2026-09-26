@@ -41,6 +41,10 @@ jobs:
           DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
           NUMEN_RPC: https://rpc.numen-network.org
           DEPLOYMENT_TIMEOUT_MS: 900000
+          # Previous run successfully mined this router but failed only because
+          # immutable constructor bytes were compared against the raw artifact hash.
+          # Re-check it on-chain before considering a new deployment.
+          RECOVERED_ROUTER_ADDRESS: 0xbdbDe67f7Dde89cac3D4bf69D4a38da032440C48
         run: npm run deploy-native
 
       - name: Commit real deployment manifest and frontend config
