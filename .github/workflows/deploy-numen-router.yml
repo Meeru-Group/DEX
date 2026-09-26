@@ -24,6 +24,17 @@ jobs:
       - name: Compile exact router source
         run: npx hardhat compile
 
+      - name: Verify deployment secret is available
+        env:
+          DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
+        run: |
+          if [ -z "$DEPLOYER_PRIVATE_KEY" ]; then
+            echo "ERROR: GitHub Actions secret DEPLOYER_PRIVATE_KEY is missing."
+            echo "Add it in GitHub: Settings -> Secrets and variables -> Actions -> New repository secret."
+            exit 1
+          fi
+          echo "DEPLOYER_PRIVATE_KEY is present (value hidden)."
+
       - name: Deploy and verify constructor state
         env:
           DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
