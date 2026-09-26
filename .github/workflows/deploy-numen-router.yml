@@ -1,0 +1,40 @@
+name: Deploy Real Numen Native + WNUMN Router
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy-router:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Compile exact router source
+        run: npx hardhat compile
+
+      - name: Deploy and verify constructor state
+        env:
+          DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
+          NUMEN_RPC: https://rpc.numen-network.org
+        run: npm run deploy-native
+
+      - name: Commit real deployment manifest and frontend config
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add DEPLOYMENT-NATIVE-WNUMN-ROUTER.json frontend/config.js
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: configure verified Numen router deployment"
+          git push
