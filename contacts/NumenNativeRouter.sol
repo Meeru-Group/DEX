@@ -131,9 +131,13 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 receivedToken = afterToken - beforeToken;
         require(receivedToken > 0, "TOKEN_ZERO");
 
-        // Native NUMN is moved through Numen's ERC-20-compatible native
-        // precompile; it is not represented by a fake wrapper in this path.
-        _nativeTransfer(pair, msg.value);
+        // Deliver native NUMN directly to the pair as an EVM value transfer.
+        // Numen's native balance is backed by the same runtime currency that
+        // the 0x...0802 ERC-20 precompile exposes through balanceOf().
+        // This avoids depending on an intermediate router balance transfer
+        // during eth_call/staticCall and keeps the pair's native balance in
+        // the exact account that DEXPair.mint() reads.
+        _sendNativeValue(pair, msg.value);
 
         liquidity = DEXPair(pair).mint(to);
         require(liquidity >= minLiquidity && liquidity > 0, "LIQUIDITY_MIN");
@@ -265,7 +269,7 @@ contract NumenNativeRouter is ReentrancyGuard {
         require(pair != address(0) && pair.code.length > 0, "PAIR");
         _assertPair(pair, nativeNUMN, tokenOut);
 
-        _nativeTransfer(pair, net);
+        _sendNativeValue(pair, net);
 
         out = quote(net, nativeNUMN, tokenOut);
         require(out >= amountOutMin, "SLIPPAGE");
@@ -466,5 +470,12 @@ contract NumenNativeRouter is ReentrancyGuard {
         require(to != address(0), "BAD_TO");
         require(amount > 0, "ZERO");
         require(INativeNUMN(nativeNUMN).transfer(to, amount), "NUMN_TRANSFER");
+    }
+
+    function _sendNativeValue(address to, uint256 amount) internal {
+        require(to != address(0), "BAD_TO");
+        require(amount > 0, "ZERO");
+        (bool ok,) = payable(to).call{value: amount}("");
+        require(ok, "NUMN_VALUE_TRANSFER");
     }
 }

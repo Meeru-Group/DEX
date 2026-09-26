@@ -9,6 +9,12 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 contract DEXPair is ERC20, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
+    // Native NUMN is delivered to native pairs as an EVM value transfer.
+    // Numen maps EVM native balances into the same balance interface exposed
+    // by the 0x...0802 ERC-20 precompile, so accepting the value here makes
+    // the pair balance visible to the precompile-based balanceOf() call.
+    receive() external payable {}
+
     address public immutable token0;
     address public immutable token1;
 
