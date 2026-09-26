@@ -21,6 +21,5 @@
     "feeRecipient": "0x0dB8300836bd652c361C4158A8e69167Cf33571F"
   },
   "status": "deployed-and-verified-by-deployment-script",
-  "reusedExistingDeployment": true,
-  "note": "Dual Native NUMN + WNUMN router. Existing verified deployment is reused to prevent duplicate deployments. No private key is stored in this manifest."
+  "note": "Dual Native NUMN + WNUMN router. No private key is stored in this manifest."
 }
