@@ -6,13 +6,140 @@ const FACTORY = process.env.EXISTING_FACTORY || "0x1125b46b31122cf5b99dfeb457502
 const NATIVE_NUMN = "0x0000000000000000000000000000000000000802";
 const WNUMN = process.env.WNUMN_ADDRESS || "0x2c1BE029955c71E07064Fdba793609D719B218CE";
 const FEE_RECIPIENT = process.env.FEE_RECIPIENT || "0x0db8300836bd652c361c4158a8e69167cf33571f";
+const MANIFEST_PATH = path.join(__dirname, "..", "DEPLOYMENT-NATIVE-WNUMN-ROUTER.json");
+const CONFIG_PATH = path.join(__dirname, "..", "frontend", "config.js");
+const RECEIPT_TIMEOUT_MS = Number(process.env.DEPLOYMENT_TIMEOUT_MS || 15 * 60 * 1000);
+const POLL_MS = 5000;
+
+function sameAddress(a, b) {
+  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+}
+
+function loadManifest() {
+  try {
+    if (!fs.existsSync(MANIFEST_PATH)) return null;
+    return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
+  } catch (e) {
+    console.warn("Could not read deployment manifest; continuing with live deployment:", e.message);
+    return null;
+  }
+}
+
+async function waitForReceipt(provider, txHash, timeoutMs = RECEIPT_TIMEOUT_MS) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const receipt = await provider.getTransactionReceipt(txHash);
+    if (receipt) return receipt;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  throw new Error(`Timed out waiting for deployment transaction ${txHash} after ${Math.round(timeoutMs / 60000)} minutes.`);
+}
+
+async function readRouterState(address) {
+  if (!hre.ethers.isAddress(address)) return null;
+  const code = await hre.ethers.provider.getCode(address);
+  if (!code || code === "0x") return null;
+
+  const router = new hre.ethers.Contract(
+    address,
+    [
+      "function factory() view returns(address)",
+      "function nativeNUMN() view returns(address)",
+      "function wnumN() view returns(address)",
+      "function feeRecipient() view returns(address)"
+    ],
+    hre.ethers.provider
+  );
+
+  const [factory, nativeNUMN, wnumN, feeRecipient] = await Promise.all([
+    router.factory(),
+    router.nativeNUMN(),
+    router.wnumN(),
+    router.feeRecipient()
+  ]);
+
+  return { codeBytes: (code.length - 2) / 2, factory, nativeNUMN, wnumN, feeRecipient };
+}
+
+function assertRouterState(state, address) {
+  if (!state) throw new Error(`Router ${address} has no contract code.`);
+  if (!sameAddress(state.factory, FACTORY)) throw new Error(`Router factory mismatch at ${address}.`);
+  if (!sameAddress(state.nativeNUMN, NATIVE_NUMN)) throw new Error(`Router native NUMN mismatch at ${address}.`);
+  if (!sameAddress(state.wnumN, WNUMN)) throw new Error(`Router WNUMN mismatch at ${address}.`);
+  if (!sameAddress(state.feeRecipient, FEE_RECIPIENT)) throw new Error(`Router fee recipient mismatch at ${address}.`);
+}
+
+function writeFrontendConfig(address) {
+  if (!fs.existsSync(CONFIG_PATH)) return;
+  let text = fs.readFileSync(CONFIG_PATH, "utf8");
+  const line = `  nativeRouter: "${address}",`;
+  if (/nativeRouter:\s*[^,]+,/.test(text)) {
+    text = text.replace(/nativeRouter:\s*[^,]+,/, line);
+  } else {
+    text = text.replace(/(feeRecipient:\s*[^,]+,)/, `${line}\n$1`);
+  }
+  fs.writeFileSync(CONFIG_PATH, text);
+}
+
+function writeManifest({ address, txHash, receipt, state, reused }) {
+  const manifest = {
+    network: { name: "Numen Mainnet", chainId: 32026, rpc: "https://rpc.numen-network.org" },
+    contracts: {
+      factory: FACTORY,
+      nativeNUMN: NATIVE_NUMN,
+      wnumN: WNUMN,
+      feeRecipient: FEE_RECIPIENT,
+      nativeWnumNRouter: address
+    },
+    deploymentTx: txHash || null,
+    deploymentBlock: receipt?.blockNumber ?? null,
+    routerCodeBytes: state.codeBytes,
+    constructorVerification: {
+      factory: state.factory,
+      nativeNUMN: state.nativeNUMN,
+      wnumN: state.wnumN,
+      feeRecipient: state.feeRecipient
+    },
+    status: "deployed-and-verified-by-deployment-script",
+    reusedExistingDeployment: Boolean(reused),
+    note: "Dual Native NUMN + WNUMN router. Existing verified deployment is reused to prevent duplicate deployments. No private key is stored in this manifest."
+  };
+  fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2) + "\n");
+}
 
 async function main() {
   const network = await hre.ethers.provider.getNetwork();
-  if (network.chainId !== 32026n) throw new Error(`Wrong network: expected 32026, got ${network.chainId}`);
+  if (network.chainId !== 32026n) {
+    throw new Error(`Wrong network: expected 32026, got ${network.chainId}`);
+  }
 
   if (!process.env.DEPLOYER_PRIVATE_KEY) {
-    throw new Error("DEPLOYER_PRIVATE_KEY is not available to this GitHub Actions job. Add it under GitHub Settings > Secrets and variables > Actions. A Cloudflare secret is not visible to GitHub Actions.");
+    throw new Error("DEPLOYER_PRIVATE_KEY is not available to this GitHub Actions job. Add it under GitHub Settings > Secrets and variables > Actions.");
+  }
+
+  const manifest = loadManifest();
+  const existing = manifest?.contracts?.nativeWnumNRouter;
+
+  // Critical safety check: if the recorded router is already live and its
+  // constructor state matches the configured contracts, NEVER deploy another one.
+  if (existing && hre.ethers.isAddress(existing)) {
+    try {
+      const state = await readRouterState(existing);
+      assertRouterState(state, existing);
+      console.log("Existing verified NumenNativeRouter found:", existing);
+      console.log("Reusing existing deployment; no new deployment transaction will be sent.");
+      writeManifest({
+        address: existing,
+        txHash: manifest.deploymentTx || null,
+        receipt: { blockNumber: manifest.deploymentBlock ?? null },
+        state,
+        reused: true
+      });
+      writeFrontendConfig(existing);
+      return;
+    } catch (e) {
+      console.warn("Recorded router is not a valid live deployment; a new deployment will be attempted:", e.message);
+    }
   }
 
   const signers = await hre.ethers.getSigners();
@@ -25,59 +152,35 @@ async function main() {
   console.log("NUMN balance:", hre.ethers.formatEther(await hre.ethers.provider.getBalance(deployer)));
 
   const Router = await hre.ethers.getContractFactory("NumenNativeRouter");
+  console.log("Sending NumenNativeRouter deployment transaction...");
   const router = await Router.deploy(FACTORY, NATIVE_NUMN, WNUMN, FEE_RECIPIENT);
-  await router.waitForDeployment();
+  const tx = router.deploymentTransaction();
+  if (!tx?.hash) throw new Error("Deployment transaction hash was not returned by the provider.");
+  console.log("Deployment tx:", tx.hash);
+
+  // Do not use waitForDeployment(), which can wait indefinitely with an RPC
+  // that does not return a receipt promptly. Poll the receipt with a hard timeout.
+  const deploymentReceipt = await waitForReceipt(hre.ethers.provider, tx.hash);
+  if (!deploymentReceipt || deploymentReceipt.status !== 1) {
+    throw new Error(`Router deployment transaction failed: ${tx.hash}`);
+  }
 
   const address = await router.getAddress();
-  const tx = router.deploymentTransaction();
-  const deploymentReceipt = tx ? await tx.wait() : null;
-
   console.log("NumenNativeRouter:", address);
-  console.log("Deployment tx:", tx ? tx.hash : "unknown");
+  console.log("Deployment block:", deploymentReceipt.blockNumber);
 
-  const checks = {
-    factory: await router.factory(),
-    nativeNUMN: await router.nativeNUMN(),
-    wnumN: await router.wnumN(),
-    feeRecipient: await router.feeRecipient(),
-  };
+  const state = await readRouterState(address);
+  assertRouterState(state, address);
 
-  if (checks.factory.toLowerCase() !== FACTORY.toLowerCase()) throw new Error("Factory constructor check failed");
-  if (checks.nativeNUMN.toLowerCase() !== NATIVE_NUMN.toLowerCase()) throw new Error("Native NUMN constructor check failed");
-  if (checks.wnumN.toLowerCase() !== WNUMN.toLowerCase()) throw new Error("WNUMN constructor check failed");
-  if (checks.feeRecipient.toLowerCase() !== FEE_RECIPIENT.toLowerCase()) throw new Error("Fee recipient constructor check failed");
+  console.log("Live constructor state verified successfully.");
+  console.log(JSON.stringify(state, null, 2));
 
-  const manifest = {
-    network: { name: "Numen Mainnet", chainId: 32026, rpc: "https://rpc.numen-network.org" },
-    contracts: {
-      factory: FACTORY,
-      nativeNUMN: NATIVE_NUMN,
-      wnumN: WNUMN,
-      feeRecipient: FEE_RECIPIENT,
-      nativeWnumNRouter: address,
-    },
-    deploymentTx: tx ? tx.hash : null,
-    deploymentBlock: deploymentReceipt ? deploymentReceipt.blockNumber : null,
-    routerCodeBytes: (await hre.ethers.provider.getCode(address)).slice(2).length / 2,
-    constructorVerification: checks,
-    status: "deployed-and-verified-by-deployment-script",
-    note: "Dual Native NUMN + WNUMN router. No private key is stored in this manifest."
-  };
-
-  fs.writeFileSync(path.join(__dirname, "..", "DEPLOYMENT-NATIVE-WNUMN-ROUTER.json"), JSON.stringify(manifest, null, 2));
-
-  // Only write the router address into the frontend after the real deployment
-  // receipt has confirmed the address and constructor state.
-  const configPath = path.join(__dirname, "..", "frontend", "config.js");
-  if (fs.existsSync(configPath)) {
-    let configText = fs.readFileSync(configPath, "utf8");
-    configText = configText.replace(
-      /nativeRouter:\s*[^,]+,/,
-      `nativeRouter: "${address}",`
-    );
-    fs.writeFileSync(configPath, configText);
-    console.log("Frontend config updated with the real deployed router:", address);
-  }
+  writeManifest({ address, txHash: tx.hash, receipt: deploymentReceipt, state, reused: false });
+  writeFrontendConfig(address);
+  console.log("Frontend config updated with verified router:", address);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
