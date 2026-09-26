@@ -13,17 +13,27 @@ interface INativeNUMN {
     function transfer(address to, uint256 amount) external returns (bool);
 }
 
+/**
+ * @title NumenNativeRouter
+ * @notice Real Numen Mainnet router for Native NUMN and WNUMN pairs.
+ *
+ * Native NUMN is the Numen ERC-20-compatible precompile at 0x...0802.
+ * The router never invents balances or wraps native NUMN for the native-pair path.
+ *
+ * AMM fee: 0.30%
+ * Platform fee: 0.05%
+ */
 contract NumenNativeRouter is ReentrancyGuard {
     using SafeERC20 for IERC20;
+
+    uint256 public constant PLATFORM_FEE_BPS = 5;
+    uint256 public constant AMM_FEE_BPS = 30;
+    uint256 public constant BPS = 10_000;
 
     DEXFactory public immutable factory;
     address public immutable nativeNUMN;
     WNUMN public immutable wnumN;
     address public immutable feeRecipient;
-
-    uint256 public constant PLATFORM_FEE_BPS = 5; // 0.05%
-    uint256 public constant AMM_FEE_BPS = 30;     // 0.30%
-    uint256 public constant BPS = 10_000;
 
     event PairCreated(address indexed token, address indexed pair, bool indexed nativePair);
     event SwapNUMNForToken(address indexed sender, address indexed token, uint256 numNIn, uint256 tokenOut, address indexed to);
@@ -35,8 +45,17 @@ contract NumenNativeRouter is ReentrancyGuard {
     event LiquidityRemoved(address indexed sender, address indexed token, uint256 amount0, uint256 amount1, uint256 liquidity, address indexed to, bool indexed nativePair);
 
     constructor(address factory_, address nativeNUMN_, address wnumN_, address feeRecipient_) {
-        require(factory_ != address(0) && nativeNUMN_ != address(0) && wnumN_ != address(0) && feeRecipient_ != address(0), "ZERO");
+        require(
+            factory_ != address(0) &&
+            nativeNUMN_ != address(0) &&
+            wnumN_ != address(0) &&
+            feeRecipient_ != address(0),
+            "ZERO"
+        );
         require(nativeNUMN_ != wnumN_, "SAME_NATIVE");
+        require(factory_.code.length > 0, "FACTORY_CODE");
+        require(wnumN_.code.length > 0, "WNUMN_CODE");
+
         factory = DEXFactory(factory_);
         nativeNUMN = nativeNUMN_;
         wnumN = WNUMN(payable(wnumN_));
@@ -51,7 +70,7 @@ contract NumenNativeRouter is ReentrancyGuard {
     }
 
     function createNativePair(address token) external returns (address pair) {
-        require(token != address(0) && token != nativeNUMN, "BAD_TOKEN");
+        _validateToken(token);
         pair = factory.createPair(nativeNUMN, token);
         emit PairCreated(token, pair, true);
     }
@@ -61,7 +80,8 @@ contract NumenNativeRouter is ReentrancyGuard {
     }
 
     function createWNUMNPair(address token) external returns (address pair) {
-        require(token != address(0) && token != address(wnumN), "BAD_TOKEN");
+        require(token != address(wnumN), "BAD_TOKEN");
+        require(token != address(0), "BAD_TOKEN");
         pair = factory.createPair(address(wnumN), token);
         emit PairCreated(token, pair, false);
     }
@@ -71,17 +91,25 @@ contract NumenNativeRouter is ReentrancyGuard {
     }
 
     function quote(uint256 amountIn, address tokenIn, address tokenOut) public view returns (uint256) {
-        require(amountIn > 0 && tokenIn != address(0) && tokenOut != address(0) && tokenIn != tokenOut, "BAD_QUOTE");
+        require(amountIn > 0 && tokenIn != address(0) && tokenOut != address(0), "BAD_QUOTE");
+        require(tokenIn != tokenOut, "IDENTICAL");
+
         address pair = factory.getPair(tokenIn, tokenOut);
-        require(pair != address(0), "PAIR");
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
 
         (uint256 r0, uint256 r1,) = DEXPair(pair).getReserves();
-        (uint256 reserveIn, uint256 reserveOut) = tokenIn < tokenOut ? (r0, r1) : (r1, r0);
+        (uint256 reserveIn, uint256 reserveOut) =
+            tokenIn < tokenOut ? (r0, r1) : (r1, r0);
+
         require(reserveIn > 0 && reserveOut > 0, "LIQUIDITY");
 
         uint256 amountInWithFee = amountIn * (BPS - AMM_FEE_BPS);
         return (amountInWithFee * reserveOut) / (reserveIn * BPS + amountInWithFee);
     }
+
+    // ---------------------------------------------------------------------
+    // Native NUMN liquidity
+    // ---------------------------------------------------------------------
 
     function addLiquidityNUMN(
         address token,
@@ -91,45 +119,74 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 deadline
     ) external payable nonReentrant ensure(deadline) returns (uint256 liquidity) {
         require(msg.value > 0 && tokenAmount > 0 && to != address(0), "ZERO");
+
         address pair = getNativePair(token);
-        require(pair != address(0), "PAIR");
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, nativeNUMN, token);
 
         uint256 beforeToken = IERC20(token).balanceOf(pair);
         IERC20(token).safeTransferFrom(msg.sender, pair, tokenAmount);
-        uint256 receivedToken = IERC20(token).balanceOf(pair) - beforeToken;
+        uint256 afterToken = IERC20(token).balanceOf(pair);
+        require(afterToken >= beforeToken, "TOKEN_BALANCE");
+        uint256 receivedToken = afterToken - beforeToken;
         require(receivedToken > 0, "TOKEN_ZERO");
 
+        // Native NUMN is moved through Numen's ERC-20-compatible native
+        // precompile; it is not represented by a fake wrapper in this path.
         _nativeTransfer(pair, msg.value);
-        liquidity = DEXPair(pair).mint(to);
-        require(liquidity >= minLiquidity, "LIQUIDITY_MIN");
 
-        emit LiquidityAdded(msg.sender, token, msg.value, receivedToken, liquidity, to, true);
+        liquidity = DEXPair(pair).mint(to);
+        require(liquidity >= minLiquidity && liquidity > 0, "LIQUIDITY_MIN");
+
+        (uint256 r0, uint256 r1,) = DEXPair(pair).getReserves();
+        require(r0 > 0 && r1 > 0, "BAD_RESERVE");
+
+        (uint256 amount0, uint256 amount1) =
+            nativeNUMN < token ? (msg.value, receivedToken) : (receivedToken, msg.value);
+
+        emit LiquidityAdded(msg.sender, token, amount0, amount1, liquidity, to, true);
     }
 
+    // FIX: WNUMN amount and token amount are separate inputs.
     function addLiquidityWNUMN(
         address token,
+        uint256 wnumNAmount,
         uint256 tokenAmount,
         uint256 minLiquidity,
         address to,
         uint256 deadline
     ) external nonReentrant ensure(deadline) returns (uint256 liquidity) {
-        require(tokenAmount > 0 && to != address(0), "ZERO");
-        address pair = getWNUMNPair(token);
-        require(pair != address(0), "PAIR");
+        require(wnumNAmount > 0 && tokenAmount > 0 && to != address(0), "ZERO");
 
-        uint256 beforeW = wnumN.balanceOf(pair);
+        address pair = getWNUMNPair(token);
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, address(wnumN), token);
+
+        uint256 beforeW = IERC20(address(wnumN)).balanceOf(pair);
         uint256 beforeToken = IERC20(token).balanceOf(pair);
-        IERC20(address(wnumN)).safeTransferFrom(msg.sender, pair, tokenAmount);
+
+        IERC20(address(wnumN)).safeTransferFrom(msg.sender, pair, wnumNAmount);
         IERC20(token).safeTransferFrom(msg.sender, pair, tokenAmount);
-        uint256 receivedW = wnumN.balanceOf(pair) - beforeW;
-        uint256 receivedToken = IERC20(token).balanceOf(pair) - beforeToken;
+
+        uint256 afterW = IERC20(address(wnumN)).balanceOf(pair);
+        uint256 afterToken = IERC20(token).balanceOf(pair);
+        require(afterW >= beforeW && afterToken >= beforeToken, "BALANCE");
+        uint256 receivedW = afterW - beforeW;
+        uint256 receivedToken = afterToken - beforeToken;
         require(receivedW > 0 && receivedToken > 0, "TOKEN_ZERO");
 
         liquidity = DEXPair(pair).mint(to);
-        require(liquidity >= minLiquidity, "LIQUIDITY_MIN");
+        require(liquidity >= minLiquidity && liquidity > 0, "LIQUIDITY_MIN");
 
-        emit LiquidityAdded(msg.sender, token, receivedW, receivedToken, liquidity, to, false);
+        (uint256 amount0, uint256 amount1) =
+            address(wnumN) < token ? (receivedW, receivedToken) : (receivedToken, receivedW);
+
+        emit LiquidityAdded(msg.sender, token, amount0, amount1, liquidity, to, false);
     }
+
+    // ---------------------------------------------------------------------
+    // Liquidity removal
+    // ---------------------------------------------------------------------
 
     function removeLiquidityNUMN(
         address token,
@@ -140,16 +197,22 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 deadline
     ) external nonReentrant ensure(deadline) returns (uint256 numNAmount, uint256 tokenAmount) {
         require(liquidity > 0 && to != address(0), "ZERO");
+
         address pair = getNativePair(token);
-        require(pair != address(0), "PAIR");
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, nativeNUMN, token);
 
         IERC20(pair).safeTransferFrom(msg.sender, pair, liquidity);
         (uint256 amount0, uint256 amount1) = DEXPair(pair).burn(address(this));
-        (numNAmount, tokenAmount) = nativeNUMN < token ? (amount0, amount1) : (amount1, amount0);
+
+        (numNAmount, tokenAmount) =
+            nativeNUMN < token ? (amount0, amount1) : (amount1, amount0);
+
         require(numNAmount >= minNUMN && tokenAmount >= minToken, "SLIPPAGE");
 
         IERC20(token).safeTransfer(to, tokenAmount);
         _nativeTransfer(to, numNAmount);
+
         emit LiquidityRemoved(msg.sender, token, numNAmount, tokenAmount, liquidity, to, true);
     }
 
@@ -162,18 +225,28 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 deadline
     ) external nonReentrant ensure(deadline) returns (uint256 wnumNAmount, uint256 tokenAmount) {
         require(liquidity > 0 && to != address(0), "ZERO");
+
         address pair = getWNUMNPair(token);
-        require(pair != address(0), "PAIR");
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, address(wnumN), token);
 
         IERC20(pair).safeTransferFrom(msg.sender, pair, liquidity);
         (uint256 amount0, uint256 amount1) = DEXPair(pair).burn(address(this));
-        (wnumNAmount, tokenAmount) = address(wnumN) < token ? (amount0, amount1) : (amount1, amount0);
+
+        (wnumNAmount, tokenAmount) =
+            address(wnumN) < token ? (amount0, amount1) : (amount1, amount0);
+
         require(wnumNAmount >= minWNUMN && tokenAmount >= minToken, "SLIPPAGE");
 
         IERC20(token).safeTransfer(to, tokenAmount);
         IERC20(address(wnumN)).safeTransfer(to, wnumNAmount);
+
         emit LiquidityRemoved(msg.sender, token, wnumNAmount, tokenAmount, liquidity, to, false);
     }
+
+    // ---------------------------------------------------------------------
+    // Swaps
+    // ---------------------------------------------------------------------
 
     function swapExactNUMNForTokens(
         uint256 amountOutMin,
@@ -182,17 +255,22 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 deadline
     ) external payable nonReentrant ensure(deadline) returns (uint256 out) {
         require(msg.value > 0 && to != address(0) && tokenOut != nativeNUMN, "BAD_INPUT");
+
         uint256 fee = (msg.value * PLATFORM_FEE_BPS) / BPS;
         if (fee > 0) _nativeTransfer(feeRecipient, fee);
         uint256 net = msg.value - fee;
+        require(net > 0, "FEE_TOO_HIGH");
 
         address pair = getNativePair(tokenOut);
-        require(pair != address(0), "PAIR");
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, nativeNUMN, tokenOut);
+
         _nativeTransfer(pair, net);
 
         out = quote(net, nativeNUMN, tokenOut);
         require(out >= amountOutMin, "SLIPPAGE");
         _swap(pair, nativeNUMN, tokenOut, out, to);
+
         emit SwapNUMNForToken(msg.sender, tokenOut, msg.value, out, to);
     }
 
@@ -204,18 +282,28 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 deadline
     ) external nonReentrant ensure(deadline) returns (uint256 out) {
         require(amountIn > 0 && to != address(0) && tokenIn != nativeNUMN, "BAD_INPUT");
+
         uint256 fee = (amountIn * PLATFORM_FEE_BPS) / BPS;
         if (fee > 0) IERC20(tokenIn).safeTransferFrom(msg.sender, feeRecipient, fee);
         uint256 net = amountIn - fee;
+        require(net > 0, "FEE_TOO_HIGH");
 
         address pair = getNativePair(tokenIn);
-        require(pair != address(0), "PAIR");
-        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, nativeNUMN, tokenIn);
 
-        out = quote(net, tokenIn, nativeNUMN);
+        uint256 beforeIn = IERC20(tokenIn).balanceOf(pair);
+        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        uint256 afterIn = IERC20(tokenIn).balanceOf(pair);
+        require(afterIn >= beforeIn, "TOKEN_BALANCE");
+        uint256 received = afterIn - beforeIn;
+        require(received > 0, "TOKEN_ZERO");
+
+        out = quote(received, tokenIn, nativeNUMN);
         require(out >= amountOutMin, "SLIPPAGE");
         _swap(pair, tokenIn, nativeNUMN, out, address(this));
         _nativeTransfer(to, out);
+
         emit SwapTokenForNUMN(msg.sender, tokenIn, amountIn, out, to);
     }
 
@@ -225,19 +313,43 @@ contract NumenNativeRouter is ReentrancyGuard {
         address tokenOut,
         uint256 deadline
     ) external nonReentrant ensure(deadline) returns (uint256 out) {
-        require(amountIn > 0 && tokenOut != address(wnumN), "BAD_INPUT");
+        out = _swapExactWNUMNForTokens(amountIn, amountOutMin, tokenOut, msg.sender, deadline);
+    }
+
+    function swapExactWNUMNForTokensTo(
+        uint256 amountIn,
+        uint256 amountOutMin,
+        address tokenOut,
+        address to,
+        uint256 deadline
+    ) external nonReentrant ensure(deadline) returns (uint256 out) {
+        out = _swapExactWNUMNForTokens(amountIn, amountOutMin, tokenOut, to, deadline);
+    }
+
+    function _swapExactWNUMNForTokens(
+        uint256 amountIn,
+        uint256 amountOutMin,
+        address tokenOut,
+        address to,
+        uint256 deadline
+    ) internal returns (uint256 out) {
+        require(amountIn > 0 && to != address(0) && tokenOut != address(wnumN), "BAD_INPUT");
+
         uint256 fee = (amountIn * PLATFORM_FEE_BPS) / BPS;
         if (fee > 0) IERC20(address(wnumN)).safeTransferFrom(msg.sender, feeRecipient, fee);
         uint256 net = amountIn - fee;
+        require(net > 0, "FEE_TOO_HIGH");
 
         address pair = getWNUMNPair(tokenOut);
-        require(pair != address(0), "PAIR");
-        IERC20(address(wnumN)).safeTransferFrom(msg.sender, pair, net);
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, address(wnumN), tokenOut);
 
+        IERC20(address(wnumN)).safeTransferFrom(msg.sender, pair, net);
         out = quote(net, address(wnumN), tokenOut);
         require(out >= amountOutMin, "SLIPPAGE");
-        _swap(pair, address(wnumN), tokenOut, out, msg.sender);
-        emit SwapWNUMNForToken(msg.sender, tokenOut, amountIn, out, msg.sender);
+        _swap(pair, address(wnumN), tokenOut, out, to);
+
+        emit SwapWNUMNForToken(msg.sender, tokenOut, amountIn, out, to);
     }
 
     function swapExactTokensForWNUMN(
@@ -248,17 +360,27 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 deadline
     ) external nonReentrant ensure(deadline) returns (uint256 out) {
         require(amountIn > 0 && to != address(0) && tokenIn != address(wnumN), "BAD_INPUT");
+
         uint256 fee = (amountIn * PLATFORM_FEE_BPS) / BPS;
         if (fee > 0) IERC20(tokenIn).safeTransferFrom(msg.sender, feeRecipient, fee);
         uint256 net = amountIn - fee;
+        require(net > 0, "FEE_TOO_HIGH");
 
         address pair = getWNUMNPair(tokenIn);
-        require(pair != address(0), "PAIR");
-        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, address(wnumN), tokenIn);
 
-        out = quote(net, tokenIn, address(wnumN));
+        uint256 beforeIn = IERC20(tokenIn).balanceOf(pair);
+        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        uint256 afterIn = IERC20(tokenIn).balanceOf(pair);
+        require(afterIn >= beforeIn, "TOKEN_BALANCE");
+        uint256 received = afterIn - beforeIn;
+        require(received > 0, "TOKEN_ZERO");
+
+        out = quote(received, tokenIn, address(wnumN));
         require(out >= amountOutMin, "SLIPPAGE");
         _swap(pair, tokenIn, address(wnumN), out, to);
+
         emit SwapTokenForWNUMN(msg.sender, tokenIn, amountIn, out, to);
     }
 
@@ -276,19 +398,36 @@ contract NumenNativeRouter is ReentrancyGuard {
         uint256 fee = (amountIn * PLATFORM_FEE_BPS) / BPS;
         if (fee > 0) IERC20(tokenIn).safeTransferFrom(msg.sender, feeRecipient, fee);
         uint256 net = amountIn - fee;
+        require(net > 0, "FEE_TOO_HIGH");
 
         address pair = factory.getPair(tokenIn, tokenOut);
-        require(pair != address(0), "PAIR");
-        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        require(pair != address(0) && pair.code.length > 0, "PAIR");
+        _assertPair(pair, tokenIn, tokenOut);
 
-        out = quote(net, tokenIn, tokenOut);
+        uint256 beforeIn = IERC20(tokenIn).balanceOf(pair);
+        IERC20(tokenIn).safeTransferFrom(msg.sender, pair, net);
+        uint256 afterIn = IERC20(tokenIn).balanceOf(pair);
+        require(afterIn >= beforeIn, "TOKEN_BALANCE");
+        uint256 received = afterIn - beforeIn;
+        require(received > 0, "TOKEN_ZERO");
+
+        out = quote(received, tokenIn, tokenOut);
         require(out >= amountOutMin, "SLIPPAGE");
         _swap(pair, tokenIn, tokenOut, out, to);
+
         emit SwapTokenForToken(msg.sender, tokenIn, tokenOut, amountIn, out, to);
     }
 
-    function _swap(address pair, address tokenIn, address tokenOut, uint256 amountOut, address to) internal {
+    function _swap(
+        address pair,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountOut,
+        address to
+    ) internal {
         require(to != address(0), "BAD_TO");
+        require(amountOut > 0, "ZERO_OUTPUT");
+
         if (tokenIn < tokenOut) {
             DEXPair(pair).swap(0, amountOut, to);
         } else {
@@ -296,7 +435,23 @@ contract NumenNativeRouter is ReentrancyGuard {
         }
     }
 
+    function _assertPair(address pair, address expectedA, address expectedB) internal view {
+        address token0 = DEXPair(pair).token0();
+        address token1 = DEXPair(pair).token1();
+        require(
+            (token0 == expectedA && token1 == expectedB) ||
+            (token0 == expectedB && token1 == expectedA),
+            "PAIR_TOKENS"
+        );
+    }
+
+    function _validateToken(address token) internal view {
+        require(token != address(0) && token != nativeNUMN, "BAD_TOKEN");
+    }
+
     function _nativeTransfer(address to, uint256 amount) internal {
+        require(to != address(0), "BAD_TO");
+        require(amount > 0, "ZERO");
         require(INativeNUMN(nativeNUMN).transfer(to, amount), "NUMN_TRANSFER");
     }
 }
