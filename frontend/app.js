@@ -1,5 +1,6 @@
 const { chainId, chainName, rpc, explorer, factory, nativeNUMN, wnumN, feeRecipient, platformFeeBps, ammFeeBps } = DEX_CONFIG;
 let nativeRouter = DEX_CONFIG.nativeRouter || null;
+const routerRuntimeHash = DEX_CONFIG.nativeRouterRuntimeHash || "";
 const DEPLOYMENT_MANIFEST = "/DEPLOYMENT-NATIVE-WNUMN-ROUTER.json";
 
 const FACTORY_ABI = [
@@ -43,6 +44,14 @@ const ERC20_ABI = [
   "function balanceOf(address) view returns(uint256)",
   "function symbol() view returns(string)",
   "function name() view returns(string)"
+];
+
+const NATIVE_ERC20_ABI = [
+  "function balanceOf(address) view returns(uint256)",
+  "function allowance(address,address) view returns(uint256)",
+  "function approve(address,uint256) returns(bool)",
+  "function transfer(address,uint256) returns(bool)",
+  "function transferFrom(address,address,uint256) returns(bool)"
 ];
 
 const PAIR_ABI = [
@@ -163,10 +172,16 @@ function setLiqStatus(msg, kind = "") {
   el.className = `status ${kind}`;
 }
 
-async function verifyRouterOnChain(routerAddress) {
+async function verifyRouterOnChain(routerAddress, expectedRuntimeHash = routerRuntimeHash) {
   if (!provider || !ethers.isAddress(routerAddress)) throw new Error("Invalid router address.");
   const code = await provider.getCode(routerAddress);
   if (!code || code === "0x") throw new Error(`Configured router ${shortAddr(routerAddress)} has no contract code on Numen Mainnet.`);
+  if (expectedRuntimeHash) {
+    const actualHash = ethers.keccak256(code);
+    if (actualHash.toLowerCase() !== expectedRuntimeHash.toLowerCase()) {
+      throw new Error(`Router bytecode mismatch. The configured router is not the current native-router build.`);
+    }
+  }
 
   const r = new ethers.Contract(routerAddress, ROUTER_STATE_ABI, provider);
   const [rf, rn, rw, fee] = await Promise.all([
@@ -192,8 +207,9 @@ async function resolveNativeRouter() {
     if (!response.ok) return null;
     const manifest = await response.json();
     const candidate = manifest?.contracts?.nativeWnumNRouter;
-    if (manifest?.status === "deployed-and-verified-by-deployment-script" && candidate && ethers.isAddress(candidate)) {
-      await verifyRouterOnChain(candidate);
+    const manifestHash = manifest?.routerRuntimeHash || "";
+    if (manifest?.status === "deployed-and-verified-by-deployment-script" && candidate && ethers.isAddress(candidate) && manifestHash) {
+      await verifyRouterOnChain(candidate, manifestHash);
       nativeRouter = candidate;
       return nativeRouter;
     }
@@ -689,37 +705,58 @@ async function assertContractAddress(address, label) {
   }
 }
 
-function cleanRpcError(error) {
-  const data =
-    error?.data ??
-    error?.info?.error?.data ??
-    error?.error?.data ??
-    error?.cause?.data;
-
-  if (typeof data === "string" && data.startsWith("0x")) {
-    try {
-      const coder = ethers.AbiCoder.defaultAbiCoder();
-      if (data.slice(0, 10).toLowerCase() === "0x08c379a0") {
-        const [reason] = coder.decode(["string"], "0x" + data.slice(10));
-        return reason || "Contract execution reverted.";
-      }
-      if (data.slice(0, 10).toLowerCase() === "0x4e487b71") {
-        const [code] = coder.decode(["uint256"], "0x" + data.slice(10));
-        return `Contract panic (${code.toString()}).`;
-      }
-    } catch {}
+function extractRevertData(error) {
+  const candidates = [
+    error?.data,
+    error?.info?.error?.data,
+    error?.error?.data,
+    error?.cause?.data,
+    error?.info?.data,
+    error?.error?.error?.data,
+    error?.cause?.error?.data
+  ];
+  for (const value of candidates) {
+    if (typeof value === "string" && /^0x[0-9a-fA-F]+$/.test(value) && value.length >= 10) {
+      return value;
+    }
   }
+  return null;
+}
+
+function decodeRevertData(data) {
+  if (!data || data === "0x") return null;
+  try {
+    const coder = ethers.AbiCoder.defaultAbiCoder();
+    const selector = data.slice(0, 10).toLowerCase();
+    if (selector === "0x08c379a0") {
+      const [reason] = coder.decode(["string"], "0x" + data.slice(10));
+      return reason || "Contract execution reverted.";
+    }
+    if (selector === "0x4e487b71") {
+      const [code] = coder.decode(["uint256"], "0x" + data.slice(10));
+      return `Contract panic (${code.toString()}).`;
+    }
+  } catch {}
+  return null;
+}
+
+function cleanRpcError(error) {
+  const decoded = decodeRevertData(extractRevertData(error));
+  if (decoded) return decoded;
 
   const msg =
     error?.shortMessage ||
     error?.reason ||
     error?.info?.error?.message ||
     error?.error?.message ||
+    error?.cause?.message ||
     error?.message ||
     String(error);
 
   if (/execution reverted/i.test(msg)) {
-    return "Contract execution reverted. Run the live liquidity precheck again; no transaction should be sent until it passes.";
+    const match = msg.match(/execution reverted(?::\s*([^\n]+))?/i);
+    if (match?.[1]) return match[1].trim();
+    return "Contract execution reverted. See the live preflight details below.";
   }
   return msg;
 }
@@ -1031,6 +1068,62 @@ async function createPair() {
   }
 }
 
+async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry }) {
+  if (!provider || !user) throw new Error("Connect the wallet before liquidity preflight.");
+
+  const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, provider);
+  const tokenC = new ethers.Contract(token, ERC20_ABI, provider);
+  const pairC = new ethers.Contract(pair, PAIR_ABI, provider);
+
+  const [nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves] =
+    await Promise.all([
+      native.balanceOf(user),
+      native.balanceOf(nativeRouter),
+      native.balanceOf(pair),
+      tokenC.balanceOf(user),
+      tokenC.allowance(user, nativeRouter),
+      pairC.getReserves()
+    ]);
+
+  if (nativeUser < rawNumN) {
+    throw new Error(`Native NUMN preflight: wallet balance ${ethers.formatEther(nativeUser)} is below ${ethers.formatEther(rawNumN)}.`);
+  }
+  if (tokenUser < rawToken) {
+    throw new Error(`Token preflight: wallet balance ${ethers.formatUnits(tokenUser, await tokenC.decimals())} is below the requested amount.`);
+  }
+  if (allowance < rawToken) {
+    throw new Error(`Token preflight: router allowance is ${allowance.toString()}, requested ${rawToken.toString()}.`);
+  }
+
+  // Verify the exact token leg independently. This gives a useful error before
+  // the full router simulation when an ERC-20 transferFrom is the failing leg.
+  const tokenTransfer = new ethers.Contract(token, [
+    "function transferFrom(address,address,uint256) returns(bool)"
+  ], provider);
+  try {
+    await tokenTransfer.transferFrom.staticCall(user, pair, rawToken, { from: nativeRouter });
+  } catch (e) {
+    throw new Error(`Token transferFrom preflight failed: ${cleanRpcError(e)}`);
+  }
+
+  // Verify the full payable router call. No transaction is sent if this fails.
+  const router = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+  try {
+    await router.addLiquidityNUMN.staticCall(
+      token, rawToken, 0, user, expiry, { value: rawNumN, from: user }
+    );
+  } catch (e) {
+    const decoded = cleanRpcError(e);
+    throw new Error(
+      `Native liquidity preflight failed: ${decoded}. ` +
+      `Pair=${shortAddr(pair)}, reserves=${reserves[0].toString()}/${reserves[1].toString()}, ` +
+      `routerNative=${ethers.formatEther(nativeRouterBalance)}, pairNative=${ethers.formatEther(nativePair)}.`
+    );
+  }
+
+  return { nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves };
+}
+
 async function addLiquidity() {
   try {
     requireRouter();
@@ -1064,13 +1157,7 @@ async function addLiquidity() {
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
     const expiry = deadline();
 
-    try {
-      await router.addLiquidityNUMN.staticCall(
-        token, rawToken, 0, user, expiry, { value: rawNumN }
-      );
-    } catch (e) {
-      throw new Error(`Live liquidity precheck failed: ${cleanRpcError(e)}`);
-    }
+    await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
 
     const gasLimit = await realSafeGasLimit(
       router,
@@ -1079,7 +1166,7 @@ async function addLiquidity() {
       { value: rawNumN }
     );
 
-    setLiqStatus(`Real pair ${shortAddr(pair)} verified. Live simulation passed. Gas limit ${gasLimit.toString()}. Confirm in wallet…`);
+    setLiqStatus(`Real pair ${shortAddr(pair)} verified. Native liquidity preflight passed. Gas limit ${gasLimit.toString()}. Confirm in wallet…`);
 
     const tx = await router.addLiquidityNUMN(
       token, rawToken, 0, user, expiry, { value: rawNumN, gasLimit }
