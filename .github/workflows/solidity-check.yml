@@ -1,0 +1,22 @@
+name: Real Solidity + Frontend Checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  compile-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm install --no-audit --no-fund
+      - run: npx hardhat compile
+      - run: node scripts/source-audit.js
+      - run: node --check frontend/app.js
+      - run: node --check frontend/config.js
