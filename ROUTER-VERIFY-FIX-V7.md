@@ -1,4 +1,4 @@
-# V9 Router + Candle Chart Fix
+# V11 Router + Candle Chart Fix
 
 ## Pinned router
 The DEX frontend and mainnet verification script are pinned to the existing router requested for this release:
