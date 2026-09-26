@@ -983,46 +983,89 @@ async function executeSwap() {
     const token = $("token").value.trim();
     const amount = $("swapAmount").value.trim();
     if (!ethers.isAddress(token) || !amount || Number(amount) <= 0) {
-      throw new Error("Enter a valid token address and amount.");
+      throw new Error("Enter a valid token address and amount greater than 0.");
     }
 
     const m = await tokenMeta(token);
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+    const expiry = deadline();
 
     if (swapMode === "buy") {
       const raw = ethers.parseEther(amount);
+      if (raw <= 0n) throw new Error("NUMN amount must be greater than 0.");
+      const balance = await provider.getBalance(user);
+      if (balance < raw) throw new Error(`Insufficient NUMN balance. Need ${ethers.formatEther(raw)} NUMN, have ${ethers.formatEther(balance)} NUMN.`);
+
+      const pair = await getLivePair(token);
+      if (pair === ethers.ZeroAddress) throw new Error("No NUMN/token pool exists yet. Add liquidity first.");
+
       const fee = feeFromAmount(raw);
       const net = raw - fee;
+      if (net <= 0n) throw new Error("Swap amount is too small after platform fee.");
       const out = await router.quote(net, nativeNUMN, token);
       const min = minAfterSlippage(out);
+      if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
-      setStatus(`Confirm ${amount} NUMN swap in your wallet…`);
+      const gasLimit = await realSafeGasLimit(
+        router,
+        "swapExactNUMNForTokens",
+        [min, token, user, expiry],
+        { value: raw }
+      );
+
+      setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${amount} NUMN swap in your wallet…`);
       const tx = await router.swapExactNUMNForTokens(
-        min, token, user, deadline(), { value: raw }
+        min, token, user, expiry, { value: raw, gasLimit }
       );
       setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
-      await tx.wait();
+      const receipt = await tx.wait();
+      if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Swap transaction reverted on-chain.");
     } else {
       const raw = ethers.parseUnits(amount, m.dec);
+      if (raw <= 0n) throw new Error(`${m.symbol} amount must be greater than 0.`);
+      const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
+      const tokenBalance = await tokenC.balanceOf(user);
+      if (tokenBalance < raw) throw new Error(`Insufficient ${m.symbol} balance. Need ${ethers.formatUnits(raw, m.dec)} ${m.symbol}, have ${ethers.formatUnits(tokenBalance, m.dec)} ${m.symbol}.`);
+
+      const pair = await getLivePair(token);
+      if (pair === ethers.ZeroAddress) throw new Error("No NUMN/token pool exists yet. Add liquidity first.");
+
       const fee = feeFromAmount(raw);
       const net = raw - fee;
-      const out = await router.quote(net, token, nativeNUMN);
+      if (net <= 0n) throw new Error("Swap amount is too small after platform fee.");
+      const routerRead = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+      const out = await routerRead.quote(net, token, nativeNUMN);
       const min = minAfterSlippage(out);
-      const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
-      const allowance = await tokenC.allowance(user, nativeRouter);
+      if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
+      let allowance = await tokenC.allowance(user, nativeRouter);
       if (allowance < raw) {
+        // Simulate approval before broadcasting it. Approval failures should not
+        // turn into a second wallet transaction that is known to be invalid.
+        await tokenC.approve.staticCall(nativeRouter, raw);
         setStatus(`Approve ${m.symbol} in your wallet…`);
         const approval = await tokenC.approve(nativeRouter, raw);
-        await approval.wait();
+        const approvalReceipt = await approval.wait();
+        if (!approvalReceipt || (approvalReceipt.status !== 1n && approvalReceipt.status !== 1)) {
+          throw new Error("Token approval transaction reverted.");
+        }
+        allowance = await tokenC.allowance(user, nativeRouter);
+        if (allowance < raw) throw new Error("Approval confirmed but router allowance is still insufficient.");
       }
 
-      setStatus(`Confirm ${m.symbol} → NUMN swap in your wallet…`);
+      const gasLimit = await realSafeGasLimit(
+        router,
+        "swapExactTokensForNUMN",
+        [raw, min, token, user, expiry]
+      );
+
+      setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${m.symbol} → NUMN swap in your wallet…`);
       const tx = await router.swapExactTokensForNUMN(
-        raw, min, token, user, deadline()
+        raw, min, token, user, expiry, { gasLimit }
       );
       setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
-      await tx.wait();
+      const receipt = await tx.wait();
+      if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Swap transaction reverted on-chain.");
     }
 
     setStatus("Swap confirmed on Numen Mainnet.", "ok");
@@ -1031,10 +1074,9 @@ async function executeSwap() {
     await renderPool(token);
     await quoteSwap();
   } catch (e) {
-    setStatus(e.shortMessage || e.message, "error");
+    setStatus(cleanRpcError(e), "error");
   }
 }
-
 
 async function syncAfterTransaction(targetBlock = null) {
   if (!provider) return;
@@ -1114,6 +1156,20 @@ function cleanRpcError(error) {
     return "Contract execution reverted. See the live preflight details below.";
   }
   return msg;
+}
+
+function updateLiquidityButtonState() {
+  const btn = $("addLiquidity");
+  if (!btn) return;
+  const token = $("liqToken")?.value.trim() || "";
+  const numN = $("liqNumN")?.value.trim() || "";
+  const tokenAmount = $("liqTokenAmount")?.value.trim() || "";
+  let validAmounts = false;
+  try {
+    validAmounts = Boolean(numN && tokenAmount && ethers.parseEther(numN) > 0n && Number(tokenAmount) > 0 && token && ethers.isAddress(token));
+  } catch {}
+  btn.disabled = !validAmounts;
+  btn.title = validAmounts ? "Preflight runs before the transaction is sent." : "Enter token address, NUMN amount and token amount greater than 0.";
 }
 
 function clearLiquidityError() {
@@ -1430,8 +1486,9 @@ async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry
   const tokenC = new ethers.Contract(token, ERC20_ABI, provider);
   const pairC = new ethers.Contract(pair, PAIR_ABI, provider);
 
-  const [nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves] =
+  const [evmNativeUser, nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves] =
     await Promise.all([
+      provider.getBalance(user),
       native.balanceOf(user),
       native.balanceOf(nativeRouter),
       native.balanceOf(pair),
@@ -1440,8 +1497,10 @@ async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry
       pairC.getReserves()
     ]);
 
-  if (nativeUser < rawNumN) {
-    throw new Error(`Native NUMN preflight: wallet balance ${ethers.formatEther(nativeUser)} is below ${ethers.formatEther(rawNumN)}.`);
+  // addLiquidityNUMN is payable and the contract consumes msg.value. The EVM
+  // native balance is therefore the authoritative spendable NUMN balance.
+  if (evmNativeUser < rawNumN) {
+    throw new Error(`Native NUMN preflight: wallet balance ${ethers.formatEther(evmNativeUser)} is below ${ethers.formatEther(rawNumN)}.`);
   }
   if (tokenUser < rawToken) {
     throw new Error(`Token preflight: wallet balance ${ethers.formatUnits(tokenUser, await tokenC.decimals())} is below the requested amount.`);
@@ -1476,7 +1535,7 @@ async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry
     );
   }
 
-  return { nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves };
+  return { evmNativeUser, nativeUser, nativeRouterBalance, nativePair, tokenUser, allowance, reserves };
 }
 
 async function addLiquidity() {
@@ -1634,9 +1693,11 @@ async function removeLiquidity() {
     const allowance = await pair.allowance(user, nativeRouter);
 
     if (allowance < lpRaw) {
+      await pair.approve.staticCall(nativeRouter, lpRaw);
       setLiqStatus("Approve LP tokens in your wallet…");
       const a = await pair.approve(nativeRouter, lpRaw);
-      await a.wait();
+      const ar = await a.wait();
+      if (!ar || (ar.status !== 1n && ar.status !== 1)) throw new Error("LP approval transaction reverted.");
     }
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
@@ -1651,10 +1712,17 @@ async function removeLiquidity() {
       );
     }
 
-    setLiqStatus("Confirm liquidity removal in your wallet…");
+    const removeDeadline = deadline();
+    const gasLimit = await realSafeGasLimit(
+      router,
+      "removeLiquidityNUMN",
+      [token, lpRaw, 0, 0, user, removeDeadline]
+    );
+
+    setLiqStatus(`Live removal preflight passed. Gas limit ${gasLimit.toString()}. Confirm liquidity removal in your wallet…`);
 
     const tx = await router.removeLiquidityNUMN(
-      token, lpRaw, 0, 0, user, deadline()
+      token, lpRaw, 0, 0, user, removeDeadline, { gasLimit }
     );
 
     setLiqStatus(
@@ -1702,6 +1770,7 @@ async function init() {
 
   $("routerAddress").textContent = nativeRouter ? shortAddr(nativeRouter) : "Deployment required";
   $("routerLink").href = nativeRouter ? explorerAddress(nativeRouter) : "#";
+  $("routerFooter").href = nativeRouter ? explorerAddress(nativeRouter) : explorer;
   $("factoryLink").href = explorerAddress(factory);
   $("feeLink").href = explorerAddress(feeRecipient);
   $("networkBadge").textContent = `${chainName} • ${chainId}`;
@@ -1755,6 +1824,7 @@ async function init() {
   $("swapAction").addEventListener("click", executeSwap);
   $("createPool").addEventListener("click", createPair);
   $("addLiquidity").addEventListener("click", addLiquidity);
+  updateLiquidityButtonState();
   $("removeLiquidity").addEventListener("click", removeLiquidity);
 
   $("swapAmount").addEventListener("input", quoteSwap);
@@ -1778,9 +1848,9 @@ async function init() {
       setPriceStatus(`Price data unavailable: ${cleanRpcError(e)}`);
     }
   });
-  $("liqToken").addEventListener("input", async () => { clearLiquidityError(); await loadLiquidityInfo(); });
-  $("liqNumN").addEventListener("input", clearLiquidityError);
-  $("liqTokenAmount").addEventListener("input", clearLiquidityError);
+  $("liqToken").addEventListener("input", async () => { updateLiquidityButtonState(); clearLiquidityError(); await loadLiquidityInfo(); });
+  $("liqNumN").addEventListener("input", () => { updateLiquidityButtonState(); clearLiquidityError(); });
+  $("liqTokenAmount").addEventListener("input", () => { updateLiquidityButtonState(); clearLiquidityError(); });
   $("liqToken").addEventListener("change", loadLiquidityInfo);
   $("loadLiq").addEventListener("click", loadLiquidityInfo);
   $("removeLpMax").addEventListener("click", async () => {

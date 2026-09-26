@@ -338,7 +338,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
    <input id="removeLp" class="input" placeholder="LP tokens to remove" inputmode="decimal">
   </div>
   <div class="grid" style="margin-top:10px">
-   <button id="addLiquidity" class="primary" style="margin:0">Add liquidity</button>
+   <button id="addLiquidity" class="primary" style="margin:0" disabled>Add liquidity</button>
    <button id="removeLiquidity" class="secondary">Remove liquidity</button>
   </div>
   <div class="row" style="margin-top:12px">
@@ -347,6 +347,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   </div>
   <div class="small" style="margin-top:8px;color:#777d90">Pair: <span id="pairForRemove">—</span></div>
   <div id="liqStatus" class="status"></div>
+  <div class="small" style="margin-top:8px;color:#777d90">Safety: the Add liquidity button activates only when both amounts are &gt; 0. A live RPC preflight and gas simulation must pass before your wallet is asked to sign.</div>
   <button id="loadLiq" class="secondary" style="margin-top:10px;width:100%">Refresh liquidity position</button>
   <div class="notice">This is custom AMM/router code and is not independently audited. Use controlled amounts until you have completed your own contract review and testing.</div>
  </div>
