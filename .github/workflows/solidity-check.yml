@@ -13,8 +13,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
 
+      # package-lock is intentionally bootstrapped in this repo so setup-node
+      # does not fail before npm install. npm install resolves/updates it.
       - run: npm install --no-audit --no-fund
       - run: npx hardhat compile
       - run: node scripts/source-audit.js
