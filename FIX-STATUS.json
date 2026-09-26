@@ -1,5 +1,5 @@
 {
-  "revision": "2026-09-26-V9",
+  "revision": "2026-09-26-V10",
   "scope": "Numen Mainnet real-only DEX frontend and router source alignment",
   "configuredRouter": "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5",
   "factory": "0x1125b46b31122cf5b99dfeb4575022df5b0f89b8",
@@ -17,5 +17,6 @@
   "routerVerification": "live-code-and-constructor-state verification; pinned router 0x9159...40ba5; no artifact/live bytecode hash gate",
   "recoveryRouter": "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5",
   "priceDashboard": "Live on-chain Native NUMN pool prices with real Sync-event OHLC candlestick charts; no synthetic market data.",
-  "liveRouterSource": "User-supplied live-site router address; verify via Numen RPC during deployment workflow"
+  "liveRouterSource": "User-supplied live-site router address; verify via Numen RPC during deployment workflow",
+  "liquidityFallback": "Numen native ERC20 precompile direct pair path when configured router payable native path reverts"
 }

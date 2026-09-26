@@ -1,36 +1,21 @@
-# Live Router 0x9159 Final Fix
+# Live Numen DEX V10 Fix
 
-## Pinned live router
+## Immediate liquidity fix
 
-`0x9159bd24e85f9ab149dcebd6008734ee61d40ba5`
+The frontend remains pinned to router `0x9159bd24e85f9ab149dcebd6008734ee61d40ba5`.
 
-The frontend, verification script, deployment workflow, and deployment manifest are aligned to this router. No replacement router is automatically deployed while `PIN_EXISTING_ROUTER=true`.
+Numen official developer documentation states that native NUMN is an ERC-20-compatible precompile at `0x0000000000000000000000000000000000000802` and that contracts move the coin through that precompile. The V10 frontend therefore does the following for Native NUMN liquidity:
 
-## Numen mainnet constants
+1. Verify the real factory pair and its token addresses.
+2. Check the wallet's native NUMN precompile balance and EVM balance.
+3. Check the real token balance.
+4. Test the native NUMN precompile transfer and token transfer before broadcast.
+5. Try the configured router first.
+6. If the router's payable `addLiquidityNUMN` preflight reverts, automatically use the real on-chain pair fallback: transfer the ERC-20 token to the pair, transfer native NUMN through `0x...0802`, then call the pair's real `mint()` function.
+7. Every broadcast transaction is gas-simulated first and its receipt status is checked.
 
-- Chain ID: `32026`
-- RPC: `https://rpc.numen-network.org`
-- Factory: `0x1125b46b31122cf5b99dfeb4575022df5b0f89b8`
-- Native NUMN ERC-20 precompile: `0x0000000000000000000000000000000000000802`
-- WNUMN: `0x2c1BE029955c71E07064Fdba793609D719B218CE`
-- Fee recipient: `0x0db8300836bd652c361c4158a8e69167cf33571f`
+No fake balances, fake prices, mock transactions, or synthetic price data are introduced.
 
-## Transaction safety
+Numen mainnet constants: RPC `https://rpc.numen-network.org`, chain ID `32026`, NUMN 18 decimals.
 
-1. The router is verified for live bytecode and constructor-bound addresses before write operations.
-2. Liquidity requires both NUMN and token amounts to be greater than zero.
-3. The EVM native NUMN balance is checked because `addLiquidityNUMN` is payable and consumes `msg.value`.
-4. Token balance and allowance are checked before liquidity.
-5. The token `transferFrom` leg is simulated.
-6. The exact `addLiquidityNUMN` call is simulated before wallet confirmation.
-7. Gas is estimated from the exact populated transaction with the connected wallet as `from`.
-8. Swap and liquidity-removal paths use the same live simulation/gas flow.
-9. Failed preflights stop before a transaction is broadcast.
-
-## Price charts
-
-The price page uses on-chain pool reserves and `Sync` events to build OHLC candlesticks. No random/synthetic price feed is used.
-
-## Verification note
-
-The build environment cannot reach the public Numen RPC due to DNS/network restrictions, so this package does not claim a live RPC transaction test. GitHub Actions and the browser perform the authoritative live-RPC verification.
+Live on-chain verification cannot be performed from this build environment when the public RPC/DNS is unavailable; the browser's live RPC remains authoritative.
