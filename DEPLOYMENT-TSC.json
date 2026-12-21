@@ -5,21 +5,27 @@
     "rpc": "https://330844.rpc.thirdweb.com",
     "explorer": "https://tscscan.com",
     "nativeCurrency": {
-      "name": "TTCoin",
+      "name": "TTcoin",
       "symbol": "TC",
       "decimals": 18
     }
   },
-  "deployer": "0x24378e46726744246C12e1a8B003Af97C1393Cb",
-  "feeRecipient": "0x24378e46726744246C12e1a8B003Af97C1393Cb",
+  "deployer": "0x24378e467264744246C12e1a8B003Af97C1393Cb",
+  "feeRecipient": "0x24378e467264744246C12e1a8B003Af97C1393Cb",
   "contracts": {
     "factory": "0x20bb7aD9637e31f19aBbb28E3D5a214B9B164Db1",
     "wrappedTC": "0x3d072d68bAeC66f4C99646e5C14E9abcBDE2c097",
     "router": "0xCbD247Aa8F060ed8c612159B6f1713Eae59ad1F4"
   },
-  "status": "deployment-reported; source-verification-and-independent-audit-pending",
-  "safety": {
-    "frontendTradingEnabled": false,
-    "reason": "The existing DEX frontend is Numen-specific and its router ABI/state checks are not yet confirmed to match TSC router."
-  }
+  "transactions": {
+    "factory": "0xb11ff30c624f8a4049be1cd439e97b0d6cbd3abdc63fe3b57502d49fc2fa6526",
+    "wrappedTC": "0xb4a0c32af55aae4dc915c41630cb557caf054a59cfb1866486d4e277c72200b7",
+    "router": "0x596c948a5f378b2190755d6590b188415650cfcabeaee76906bcc4b57971c7c1"
+  },
+  "runtimeCodeHashes": {
+    "factory": "0xb7db03577f9b16b9378e8483a58f12a140207a11150b63c8d34f3f411a1db1fd",
+    "wrappedTC": "0x422abf867a8618ecc969c6264be1017ceaf69e45e897438a3c944ae5047e791d",
+    "router": "0xfb1039a12f0b92980899ec9a4f785477919e58747e69800250daf8002cf8f945"
+  },
+  "status": "deployed-code-and-constructor-state-checked; source-verification-and-audit-pending"
 }
