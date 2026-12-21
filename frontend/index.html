@@ -253,7 +253,11 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
      <div class="amount" id="quoteOut">—</div>
      <div class="token-select"><span class="token-icon" id="receiveIcon">T</span><span id="receiveSymbol">TOKEN</span></div>
     </div>
-    <input id="token" class="address-input" placeholder="Paste ERC-20 token contract address" autocomplete="off">
+    <label class="swap-token-picker-label" for="swapTokenSelect">Select token from live pools</label>
+    <select id="swapTokenSelect" class="swap-token-picker" aria-label="Select swap token">
+      <option value="">Connect wallet to load available tokens</option>
+    </select>
+    <input id="token" class="address-input" placeholder="Or paste ERC-20 token contract address" autocomplete="off">
     <div style="display:flex;justify-content:space-between;margin-top:6px">
       <span id="tokenName" style="font-size:10px;color:#666d80">ERC-20 token</span>
       <button class="max" id="tokenMax">MAX</button>
@@ -399,3 +403,10 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <script src="app.js"></script>
 </body>
 </html>
+
+
+/* Swap token selector */
+.swap-token-picker-label{display:block;margin:12px 0 6px;color:var(--muted);font-size:11px;font-weight:800}
+.swap-token-picker{display:block;width:100%;margin:0 0 8px;padding:12px 14px;border:1px solid rgba(139,124,255,.28);border-radius:12px;background:#171a29;color:#fff;font:inherit;font-size:13px;font-weight:750;outline:none}
+.swap-token-picker:focus{border-color:#8b7cff;box-shadow:0 0 0 3px rgba(139,124,255,.13)}
+.swap-token-picker option{background:#171a29;color:#fff}

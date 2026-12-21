@@ -669,6 +669,33 @@ function renderSelectedPrice(rows) {
   renderPriceChart(loadPriceHistory(row.token), row.symbol);
 }
 
+async function refreshSwapTokenOptions() {
+  const select = $("swapTokenSelect");
+  if (!select) return;
+  const current = $("token")?.value.trim() || select.value;
+  if (!provider) {
+    select.innerHTML = `<option value="">Connect wallet to load available tokens</option>`;
+    return;
+  }
+  try {
+    const rows = await getNativePriceRows();
+    const options = rows.map(r =>
+      `<option value="${escapeHtml(r.token)}">${escapeHtml(r.symbol)} — ${escapeHtml(r.name)}</option>`
+    );
+    select.innerHTML = `<option value="">Choose a token…</option>` +
+      (options.length ? options.join("") : `<option value="" disabled>No live token pools found</option>`);
+    if (current && rows.some(r => r.token.toLowerCase() === current.toLowerCase())) {
+      select.value = rows.find(r => r.token.toLowerCase() === current.toLowerCase()).token;
+    } else if (!current && rows.length === 1) {
+      // Do not silently choose a token: keep the user's selection explicit.
+      select.value = "";
+    }
+  } catch (e) {
+    console.warn("Could not load swap token list:", e);
+    select.innerHTML = `<option value="">Token list unavailable — paste address below</option>`;
+  }
+}
+
 async function refreshPriceDashboard() {
   const status = $("priceStatus");
   if (status) status.textContent = "Reading live pool prices…";
@@ -759,6 +786,7 @@ async function connect() {
     const refreshTasks = [
       ["native balance", () => refreshBalances()],
       ["token balance", () => refreshTokenBalance()],
+      ["swap token list", () => refreshSwapTokenOptions()],
       ["pool overview", () => refreshPoolOverview()],
       ["liquidity position", () => loadLiquidityInfo()]
     ];
@@ -2278,7 +2306,19 @@ async function init() {
   $("removeLiquidity").addEventListener("click", removeLiquidity);
 
   $("swapAmount").addEventListener("input", quoteSwap);
+  $("swapTokenSelect")?.addEventListener("change", async () => {
+    const selectedToken = $("swapTokenSelect").value;
+    if (!selectedToken || !ethers.isAddress(selectedToken)) return;
+    $("token").value = selectedToken;
+    await refreshTokenBalance();
+    await quoteSwap();
+  });
+
   $("token").addEventListener("input", async () => {
+    const selected = $("swapTokenSelect");
+    if (selected && selected.value.toLowerCase() !== $("token").value.trim().toLowerCase()) {
+      selected.value = "";
+    }
     await refreshTokenBalance();
     await quoteSwap();
   });
