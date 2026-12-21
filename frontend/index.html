@@ -195,6 +195,14 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 .swap-detail small{display:block;color:var(--muted);font-size:11px;margin-bottom:5px}
 .swap-detail strong{font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .swap-security-note{display:flex;gap:8px;align-items:flex-start;padding:11px 13px;border-radius:12px;background:rgba(90,180,150,.08);border:1px solid rgba(90,180,150,.18);font-size:12px;color:var(--muted)}
+.token-select-btn{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(255,255,255,.12);border-radius:15px;padding:9px 12px;background:rgba(255,255,255,.07);color:#fff;font-weight:800;min-height:48px}
+.token-select-btn .token-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#8b7cff,#52dfff);font-weight:900}
+.token-modal-backdrop{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.68);display:none;align-items:flex-end;justify-content:center;padding:12px;backdrop-filter:blur(8px)}
+.token-modal-backdrop.open{display:flex}.token-modal{width:min(100%,520px);max-height:min(82vh,720px);overflow:hidden;background:#141724;border:1px solid rgba(255,255,255,.12);border-radius:24px 24px 18px 18px;box-shadow:0 25px 90px #000;display:flex;flex-direction:column}
+.token-modal-head{padding:18px 18px 12px;display:flex;align-items:center;justify-content:space-between}.token-modal-search{margin:0 16px 12px;width:calc(100% - 32px);padding:14px 15px;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:#090c15;color:#fff;outline:none}
+.token-network-tabs{display:flex;gap:8px;padding:0 16px 12px}.token-network-tabs button{flex:1;border:1px solid rgba(255,255,255,.12);background:#202436;color:#aeb3c5;padding:10px;border-radius:12px;font-weight:800}.token-network-tabs button.active{background:rgba(139,124,255,.22);border-color:#8b7cff;color:#fff}
+.token-list{overflow:auto;padding:0 10px 14px}.token-row{width:100%;display:flex;align-items:center;gap:12px;padding:12px;border:0;border-radius:13px;background:transparent;color:#fff;text-align:left}.token-row:active,.token-row:hover{background:rgba(255,255,255,.07)}.token-row .token-icon{width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center;border-radius:50%;background:linear-gradient(135deg,#8b7cff,#52dfff);font-weight:900}.token-row small{display:block;color:var(--muted);margin-top:3px}.token-row .token-balance{margin-left:auto;color:#d7d9e5;font-size:12px}.token-empty{padding:24px 14px;color:var(--muted);text-align:center;font-size:13px}
+.token-picker-hint{font-size:11px;color:var(--muted);margin:8px 2px 0}.token-contract-entry{display:flex;gap:8px;margin-top:10px}.token-contract-entry input{min-width:0;flex:1}.token-contract-entry button{border:1px solid var(--line);border-radius:12px;background:#24283a;color:#fff;padding:0 12px;font-weight:800}
 @media(max-width:650px){.swap-details{grid-template-columns:1fr 1fr}.swap-detail{padding:10px}.swap-detail strong{font-size:12px}}
 
 </style>
@@ -251,13 +259,9 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
     <div class="labelrow"><span class="label" id="receiveLabel">You receive</span><span class="balance" id="tokenBalance">—</span></div>
     <div class="amountrow">
      <div class="amount" id="quoteOut">—</div>
-     <div class="token-select"><span class="token-icon" id="receiveIcon">T</span><span id="receiveSymbol">TOKEN</span></div>
+     <button type="button" class="token-select-btn" id="openTokenPicker"><span class="token-icon" id="receiveIcon">?</span><span id="receiveSymbol">Select token</span><span aria-hidden="true">⌄</span></button>
     </div>
-    <label class="swap-token-picker-label" for="swapTokenSelect">Select token from live pools</label>
-    <select id="swapTokenSelect" class="swap-token-picker" aria-label="Select swap token">
-      <option value="">Connect wallet to load available tokens</option>
-    </select>
-    <input id="token" class="address-input" placeholder="Or paste ERC-20 token contract address" autocomplete="off">
+    <div class="token-contract-entry"><input id="token" class="address-input" placeholder="Or paste token contract address" autocomplete="off"><button type="button" id="loadTokenAddress">Load</button></div>
     <div style="display:flex;justify-content:space-between;margin-top:6px">
       <span id="tokenName" style="font-size:10px;color:#666d80">ERC-20 token</span>
       <button class="max" id="tokenMax">MAX</button>
@@ -394,6 +398,15 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
  Multi-Chain DEX • Numen Mainnet + TSC Mainnet 0x…0802
  <div class="links"><a id="routerFooter" href="https://explorer.numen-network.org" target="_blank" rel="noopener">Router on Explorer</a><span>•</span><a href="https://numen-network.org/build" target="_blank" rel="noopener">Network Information</a></div>
 </div>
+<div class="token-modal-backdrop" id="tokenPickerModal" aria-hidden="true">
+ <section class="token-modal" role="dialog" aria-modal="true" aria-labelledby="tokenPickerTitle">
+  <div class="token-modal-head"><div><h3 id="tokenPickerTitle" style="margin:0">Select a token</h3><div class="small" style="color:var(--muted);margin-top:4px">Browse tokens without connecting your wallet</div></div><button type="button" class="ghost" id="closeTokenPicker" aria-label="Close token picker">✕</button></div>
+  <input id="tokenSearch" class="token-modal-search" placeholder="Search name, symbol or paste address" autocomplete="off">
+  <div class="token-network-tabs"><button type="button" data-token-network="numen" class="active">Numen</button><button type="button" data-token-network="tsc">TSC</button></div>
+  <div id="tokenPickerList" class="token-list"><div class="token-empty">Loading available pool tokens…</div></div>
+ </section>
+</div>
+
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
@@ -403,10 +416,3 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <script src="app.js"></script>
 </body>
 </html>
-
-
-/* Swap token selector */
-.swap-token-picker-label{display:block;margin:12px 0 6px;color:var(--muted);font-size:11px;font-weight:800}
-.swap-token-picker{display:block;width:100%;margin:0 0 8px;padding:12px 14px;border:1px solid rgba(139,124,255,.28);border-radius:12px;background:#171a29;color:#fff;font:inherit;font-size:13px;font-weight:750;outline:none}
-.swap-token-picker:focus{border-color:#8b7cff;box-shadow:0 0 0 3px rgba(139,124,255,.13)}
-.swap-token-picker option{background:#171a29;color:#fff}

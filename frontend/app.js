@@ -669,33 +669,6 @@ function renderSelectedPrice(rows) {
   renderPriceChart(loadPriceHistory(row.token), row.symbol);
 }
 
-async function refreshSwapTokenOptions() {
-  const select = $("swapTokenSelect");
-  if (!select) return;
-  const current = $("token")?.value.trim() || select.value;
-  if (!provider) {
-    select.innerHTML = `<option value="">Connect wallet to load available tokens</option>`;
-    return;
-  }
-  try {
-    const rows = await getNativePriceRows();
-    const options = rows.map(r =>
-      `<option value="${escapeHtml(r.token)}">${escapeHtml(r.symbol)} — ${escapeHtml(r.name)}</option>`
-    );
-    select.innerHTML = `<option value="">Choose a token…</option>` +
-      (options.length ? options.join("") : `<option value="" disabled>No live token pools found</option>`);
-    if (current && rows.some(r => r.token.toLowerCase() === current.toLowerCase())) {
-      select.value = rows.find(r => r.token.toLowerCase() === current.toLowerCase()).token;
-    } else if (!current && rows.length === 1) {
-      // Do not silently choose a token: keep the user's selection explicit.
-      select.value = "";
-    }
-  } catch (e) {
-    console.warn("Could not load swap token list:", e);
-    select.innerHTML = `<option value="">Token list unavailable — paste address below</option>`;
-  }
-}
-
 async function refreshPriceDashboard() {
   const status = $("priceStatus");
   if (status) status.textContent = "Reading live pool prices…";
@@ -786,7 +759,6 @@ async function connect() {
     const refreshTasks = [
       ["native balance", () => refreshBalances()],
       ["token balance", () => refreshTokenBalance()],
-      ["swap token list", () => refreshSwapTokenOptions()],
       ["pool overview", () => refreshPoolOverview()],
       ["liquidity position", () => loadLiquidityInfo()]
     ];
@@ -1308,6 +1280,12 @@ async function renderPool(token) {
 }
 async function quoteSwap() {
   if (!provider) return;
+  if (tokenPickerState.selectedTokenNetwork !== "numen" || activeNetworkMode !== "numen") {
+    lastQuote = null;
+    $("quoteOut").textContent = "Swap unavailable on this network";
+    $("minimumReceived").textContent = "—";
+    return;
+  }
   const token = $("token").value.trim();
   const amount = $("swapAmount").value.trim();
   if (!ethers.isAddress(token) || !amount || Number(amount) <= 0) {
@@ -1373,6 +1351,9 @@ function setSwapMode(mode) {
 }
 
 async function executeSwap() {
+  if (tokenPickerState.selectedTokenNetwork !== "numen") {
+    setStatus("TSC swap is not integrated yet. Select a Numen token to swap.", "error"); return;
+  }
   try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
 
   try {
@@ -2226,6 +2207,156 @@ async function removeLiquidity() {
   }
 }
 
+
+// Read-only token discovery. Token browsing is independent from wallet connection.
+const tokenPickerState = { network: "numen", selectedTokenNetwork: "numen", rows: [], loading: false, providers: {} };
+function pickerProvider(network) {
+  if (network === "numen") {
+    if (!tokenPickerState.providers.numen) tokenPickerState.providers.numen = new ethers.JsonRpcProvider(
+      rpc, { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId }, { staticNetwork: true, batchMaxCount: 1 }
+    );
+    return tokenPickerState.providers.numen;
+  }
+  if (!tokenPickerState.providers.tsc) {
+    const cfg = window.TSC_DEPLOYMENT_MANIFEST;
+    if (!cfg?.network?.rpc || !cfg?.contracts?.factory) throw new Error("TSC read-only network configuration is unavailable.");
+    tokenPickerState.providers.tsc = new ethers.JsonRpcProvider(
+      cfg.network.rpc, { name: "tsc-mainnet", chainId: Number(cfg.network.chainId) }, { staticNetwork: true, batchMaxCount: 1 }
+    );
+  }
+  return tokenPickerState.providers.tsc;
+}
+async function pickerTokenMeta(token, readProvider) {
+  const c = new ethers.Contract(token, ERC20_ABI, readProvider);
+  const [decRaw, symbol, name] = await Promise.all([
+    c.decimals(), c.symbol().catch(() => "TOKEN"), c.name().catch(() => "ERC-20")
+  ]);
+  const dec = Number(decRaw);
+  if (!Number.isInteger(dec) || dec < 0 || dec > 36) throw new Error("Unsupported token decimals.");
+  return { c, dec, symbol: String(symbol).slice(0, 24), name: String(name).slice(0, 64) };
+}
+async function discoverPickerTokens(network) {
+  const readProvider = pickerProvider(network);
+  const cfg = network === "tsc" ? window.TSC_DEPLOYMENT_MANIFEST : null;
+  const factoryAddress = network === "tsc" ? cfg.contracts.factory : factory;
+  const nativeAddress = network === "tsc" ? cfg.contracts.wrappedTC : nativeNUMN;
+  const f = new ethers.Contract(factoryAddress, FACTORY_ABI, readProvider);
+  const count = Number(await f.allPairsLength());
+  const rows = [];
+  // Bound RPC work on very large factories; the newest pools are the most useful.
+  const start = Math.max(0, count - 500);
+  const seen = new Set();
+  for (let batchEnd = count - 1; batchEnd >= start; batchEnd -= 20) {
+    const indices = Array.from({ length: Math.min(20, batchEnd - start + 1) }, (_, j) => batchEnd - j);
+    const addresses = await Promise.all(indices.map(i => f.allPairs(i).catch(() => null)));
+    const candidates = await Promise.all(addresses.map(async (pairAddress, j) => {
+      if (!pairAddress) return null;
+      try {
+        const pair = new ethers.Contract(pairAddress, PAIR_ABI, readProvider);
+        const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
+        const nativeIs0 = t0.toLowerCase() === nativeAddress.toLowerCase();
+        const nativeIs1 = t1.toLowerCase() === nativeAddress.toLowerCase();
+        if (!nativeIs0 && !nativeIs1) return null;
+        const tokenAddress = nativeIs0 ? t1 : t0;
+        const nativeReserve = BigInt(nativeIs0 ? reserves[0] : reserves[1]);
+        const tokenReserve = BigInt(nativeIs0 ? reserves[1] : reserves[0]);
+        if (nativeReserve <= 0n || tokenReserve <= 0n || seen.has(tokenAddress.toLowerCase())) return null;
+        seen.add(tokenAddress.toLowerCase());
+        const meta = await pickerTokenMeta(tokenAddress, readProvider);
+        return { address: tokenAddress, pair: pairAddress, symbol: meta.symbol, name: meta.name, decimals: meta.dec, nativeReserve };
+      } catch (e) { console.debug("Token picker skipped unreadable pool", indices[j], e); return null; }
+    }));
+    rows.push(...candidates.filter(Boolean));
+  }
+  rows.sort((a, b) => a.nativeReserve === b.nativeReserve ? a.symbol.localeCompare(b.symbol) : (a.nativeReserve > b.nativeReserve ? -1 : 1));
+  return rows;
+}
+function tokenRowHtml(row) {
+  const initial = (row.symbol || row.name || "?").trim().slice(0, 1).toUpperCase();
+  const address = escapeHtml(row.address);
+  return `<button type="button" class="token-row" data-token-address="${address}"><span class="token-icon">${escapeHtml(initial)}</span><span><b>${escapeHtml(row.symbol)}</b><small>${escapeHtml(row.name)} · ${shortAddr(row.address)}</small></span><span class="token-balance" data-picker-balance="${address}"></span></button>`;
+}
+function renderTokenPickerList() {
+  const list = $("tokenPickerList");
+  if (!list) return;
+  const q = ($("tokenSearch")?.value || "").trim().toLowerCase();
+  const rows = tokenPickerState.rows.filter(row => !q || row.symbol.toLowerCase().includes(q) || row.name.toLowerCase().includes(q) || row.address.toLowerCase() === q || row.address.toLowerCase().includes(q));
+  list.innerHTML = rows.length ? rows.map(tokenRowHtml).join("") : `<div class="token-empty">${tokenPickerState.loading ? "Loading pool tokens…" : "No matching live-liquidity token found. You can paste a token contract address below the swap panel."}</div>`;
+  list.querySelectorAll("[data-token-address]").forEach(button => button.addEventListener("click", () => selectSwapToken(button.dataset.tokenAddress)));
+  if (user && provider && activeNetworkMode === "numen" && tokenPickerState.network === "numen") {
+    rows.forEach(async row => {
+      try {
+        const c = new ethers.Contract(row.address, ERC20_ABI, provider);
+        const bal = await c.balanceOf(user);
+        const target = list.querySelector(`[data-picker-balance="${row.address}"]`);
+        if (target) target.textContent = `${fmt(ethers.formatUnits(bal, row.decimals), 4)} ${row.symbol}`;
+      } catch {}
+    });
+  }
+}
+async function loadTokenPicker(network = tokenPickerState.network) {
+  tokenPickerState.network = network;
+  tokenPickerState.loading = true;
+  document.querySelectorAll("[data-token-network]").forEach(b => b.classList.toggle("active", b.dataset.tokenNetwork === network));
+  $("tokenPickerList").innerHTML = `<div class="token-empty">Loading ${network === "tsc" ? "TSC" : "Numen"} live pool tokens…</div>`;
+  try {
+    tokenPickerState.rows = await discoverPickerTokens(network);
+    tokenPickerState.loading = false;
+    renderTokenPickerList();
+  } catch (e) {
+    tokenPickerState.loading = false;
+    $("tokenPickerList").innerHTML = `<div class="token-empty">Token list unavailable: ${escapeHtml(cleanRpcError(e))}</div>`;
+  }
+}
+function openTokenPicker() {
+  if (activeNetworkMode === "tsc" || activeNetworkMode === "tsc-readonly") tokenPickerState.network = "tsc";
+  else tokenPickerState.network = "numen";
+  const modal = $("tokenPickerModal");
+  modal.classList.add("open"); modal.setAttribute("aria-hidden", "false");
+  $("tokenSearch").value = "";
+  loadTokenPicker(tokenPickerState.network);
+  setTimeout(() => $("tokenSearch").focus(), 40);
+}
+function closeTokenPicker() {
+  const modal = $("tokenPickerModal");
+  modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true");
+}
+async function selectSwapToken(address) {
+  try {
+    const network = tokenPickerState.network;
+    tokenPickerState.selectedTokenNetwork = network;
+    const readProvider = pickerProvider(network);
+    const meta = await pickerTokenMeta(address, readProvider);
+    $("token").value = address;
+    $("receiveSymbol").textContent = meta.symbol;
+    $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase();
+    $("tokenName").textContent = `${meta.name} · ${meta.dec} decimals`;
+    if (swapMode === "sell") $("paySymbol").textContent = meta.symbol;
+    closeTokenPicker();
+    if (network !== "numen") {
+      setStatus("TSC token selected for browsing. TSC swaps are not enabled yet; no transaction can be submitted.", "error");
+      $("quoteOut").textContent = "TSC swap unavailable";
+      $("minimumReceived").textContent = "—";
+      return;
+    }
+    await refreshTokenBalance();
+    await quoteSwap();
+  } catch (e) { setStatus(`Token selection failed: ${cleanRpcError(e)}`, "error"); }
+}
+async function loadManualSwapToken() {
+  tokenPickerState.selectedTokenNetwork = "numen";
+  const address = $("token").value.trim();
+  if (!ethers.isAddress(address)) { setStatus("Enter a valid token contract address.", "error"); return; }
+  try {
+    const meta = await pickerTokenMeta(address, pickerProvider("numen"));
+    $("receiveSymbol").textContent = meta.symbol;
+    $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase();
+    $("tokenName").textContent = `${meta.name} · ${meta.dec} decimals`;
+    await refreshTokenBalance(); await quoteSwap();
+    setStatus(`${meta.symbol} token loaded. A live pool is still required before swapping.`, "ok");
+  } catch (e) { setStatus(`Token address could not be loaded: ${cleanRpcError(e)}`, "error"); }
+}
+
 async function init() {
   // Create the read-only provider BEFORE verifying the router.
   // The previous order called resolveNativeRouter() while provider was null,
@@ -2299,6 +2430,12 @@ async function init() {
     try { await connect(); } catch (e) { setStatus(e.shortMessage || e.message, "error"); }
   });
 
+  $("openTokenPicker").addEventListener("click", openTokenPicker);
+  $("closeTokenPicker").addEventListener("click", closeTokenPicker);
+  $("tokenPickerModal").addEventListener("click", e => { if (e.target === $("tokenPickerModal")) closeTokenPicker(); });
+  $("tokenSearch").addEventListener("input", renderTokenPickerList);
+  document.querySelectorAll("[data-token-network]").forEach(b => b.addEventListener("click", () => loadTokenPicker(b.dataset.tokenNetwork)));
+  $("loadTokenAddress").addEventListener("click", loadManualSwapToken);
   $("swapAction").addEventListener("click", executeSwap);
   $("createPool").addEventListener("click", createPair);
   $("addLiquidity").addEventListener("click", addLiquidity);
@@ -2306,20 +2443,8 @@ async function init() {
   $("removeLiquidity").addEventListener("click", removeLiquidity);
 
   $("swapAmount").addEventListener("input", quoteSwap);
-  $("swapTokenSelect")?.addEventListener("change", async () => {
-    const selectedToken = $("swapTokenSelect").value;
-    if (!selectedToken || !ethers.isAddress(selectedToken)) return;
-    $("token").value = selectedToken;
-    await refreshTokenBalance();
-    await quoteSwap();
-  });
-
   $("token").addEventListener("input", async () => {
-    const selected = $("swapTokenSelect");
-    if (selected && selected.value.toLowerCase() !== $("token").value.trim().toLowerCase()) {
-      selected.value = "";
-    }
-    await refreshTokenBalance();
+    if (ethers.isAddress($("token").value.trim())) await refreshTokenBalance();
     await quoteSwap();
   });
   $("slippage").addEventListener("change", quoteSwap);
