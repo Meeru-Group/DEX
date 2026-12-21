@@ -74,6 +74,8 @@ let activeNetworkMode = "numen";
 
 function setTscReadOnlyMode(enabled, account = null) {
   activeNetworkMode = enabled ? "tsc-readonly" : "numen";
+  const networkSelector = $("networkSelector");
+  if (networkSelector) networkSelector.value = enabled ? "330844" : "32026";
   const txButtons = ["swapAction", "createPool", "addLiquidity", "removeLiquidity"];
   for (const id of txButtons) {
     const el = $(id);
@@ -1944,6 +1946,29 @@ async function init() {
 
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", () => setSwapMode(b.dataset.mode));
+  });
+
+  $("networkSelector")?.addEventListener("change", async (event) => {
+    const targetChain = Number(event.target.value);
+    try {
+      const eth = await getInjectedProviderAsync();
+      if (!eth?.request) throw new Error("Connect an EVM wallet first.");
+      if (targetChain === 330844) {
+        await addOrSwitchTscNetwork();
+        setStatus("Switched to TSC Mainnet in the same Numen DEX page. TSC trading remains locked until live bytecode and router-state verification passes.", "ok");
+      } else if (targetChain === 32026) {
+        await eth.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: "0x" + (32026).toString(16) }]
+        });
+        setStatus("Switching back to Numen Mainnet…", "ok");
+      } else {
+        throw new Error("Unsupported network selection.");
+      }
+    } catch (e) {
+      event.target.value = activeNetworkMode === "tsc-readonly" ? "330844" : "32026";
+      setStatus(walletErrorMessage(e), "error");
+    }
   });
 
   $("addTscNetwork")?.addEventListener("click", async () => {
