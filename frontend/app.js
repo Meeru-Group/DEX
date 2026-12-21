@@ -131,43 +131,41 @@ async function getInjectedProviderAsync() {
 
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new Event("eip6963:requestProvider"));
-    await new Promise(resolve => setTimeout(resolve, 350));
+    await new Promise(resolve => setTimeout(resolve, 700));
   }
 
   return getInjectedProvider();
 }
 
 function getInjectedProvider() {
-  if (injectedProvider) return injectedProvider;
+  // Reuse a previously selected provider only while it still exposes EIP-1193.
+  if (injectedProvider && typeof injectedProvider.request === "function") return injectedProvider;
 
-  // Prefer EIP-6963 announced providers. This is the modern wallet discovery path.
+  // EIP-6963 is preferred on modern desktop and mobile wallet browsers.
   if (discoveredWallets.length) {
     const preferred = discoveredWallets.find(x =>
       /brave|metamask/i.test(`${x.info?.name || ""} ${x.info?.rdns || ""}`)
     );
-    injectedProvider = (preferred || discoveredWallets[0]).provider;
-    return injectedProvider;
-  }
-
-  // Some mobile wallet browsers inject window.ethereum without EIP-6963.
-  if (typeof window !== "undefined" && window.ethereum) {
-    const providers = Array.isArray(window.ethereum.providers)
-      ? window.ethereum.providers
-      : [];
-
-    if (providers.length) {
-      const preferred = providers.find(p =>
-        /brave|metamask/i.test(
-          `${p?.providerInfo?.name || p?.name || ""} ${p?.providerInfo?.rdns || ""}`
-        )
-      );
-      injectedProvider = preferred || providers[0];
-    } else {
-      injectedProvider = window.ethereum;
+    const candidate = (preferred || discoveredWallets[0]).provider;
+    if (candidate && typeof candidate.request === "function") {
+      injectedProvider = candidate;
+      return injectedProvider;
     }
   }
 
-  return injectedProvider;
+  // Fall back to injected EIP-1193 providers (including MetaMask/Brave multi-provider).
+  if (typeof window !== "undefined" && window.ethereum) {
+    const providers = Array.isArray(window.ethereum.providers) ? window.ethereum.providers : [];
+    const candidates = providers.length ? providers : [window.ethereum];
+    const candidate = candidates.find(p =>
+      /brave|metamask/i.test(`${p?.providerInfo?.name || p?.name || ""} ${p?.providerInfo?.rdns || ""}`)
+    ) || candidates.find(p => typeof p?.request === "function");
+    if (candidate && typeof candidate.request === "function") {
+      injectedProvider = candidate;
+      return injectedProvider;
+    }
+  }
+  return null;
 }
 
 function walletErrorMessage(error) {
@@ -694,92 +692,96 @@ async function refreshPriceDashboard() {
 
 async function connect() {
   if (typeof ethers === "undefined") {
-    throw new Error("Ethers library failed to load. Refresh the page and try again.");
+    throw new Error("Wallet library failed to load. Check network access to the ethers script, then refresh.");
   }
 
   const eth = await getInjectedProviderAsync();
-
   if (!eth || typeof eth.request !== "function") {
-    throw new Error(
-      "No compatible wallet provider detected. Open this DEX inside Brave Wallet/MetaMask browser, or enable the wallet's dApp provider."
-    );
+    throw new Error("Wallet not detected. Open this site in MetaMask/Brave Wallet mobile browser, or enable the wallet extension and refresh.");
   }
 
   injectedProvider = eth;
-
   try {
-    // Always request accounts from the actual injected provider.
-    await eth.request({ method: "eth_requestAccounts" });
-  } catch (e) {
-    throw new Error(walletErrorMessage(e));
-  }
-
-  // Create a fresh BrowserProvider after account approval.
-  provider = new ethers.BrowserProvider(eth, "any");
-
-  let network = await provider.getNetwork();
-
-  const tsc = window.TSC_CHAIN_CONFIG;
-  if (tsc && Number(network.chainId) === Number(tsc.chainId)) {
-    provider = new ethers.BrowserProvider(eth, "any");
-    const accounts = await eth.request({ method: "eth_accounts" });
-    const tscAccount = accounts?.[0] || null;
-    tscDeploymentVerified = false;
-    try {
-      await verifyTscDeployment();
-      tscDeploymentVerified = true;
-    } catch (verifyError) {
-      console.error("TSC deployment verification failed:", verifyError);
+    const accounts = await eth.request({ method: "eth_requestAccounts" });
+    if (!Array.isArray(accounts) || !accounts.length || !ethers.isAddress(accounts[0])) {
+      throw new Error("Wallet did not return an account. Unlock the wallet and approve this site.");
     }
-    setTscReadOnlyMode(true, tscAccount);
-    if (!tscAccount) return;
-    if (tscDeploymentVerified) {
-      signer = await provider.getSigner();
-      user = await signer.getAddress();
-      $("connect").textContent = shortAddr(user);
+
+    // EIP-1193 BrowserProvider uses the exact provider selected above.
+    const walletProvider = new ethers.BrowserProvider(eth, "any");
+    const network = await walletProvider.getNetwork();
+    const account = ethers.getAddress(accounts[0]);
+
+    // Clear stale signer/user state before setting the new account/network.
+    signer = null;
+    user = account;
+    provider = walletProvider;
+
+    const tsc = window.TSC_CHAIN_CONFIG;
+    if (tsc && Number(network.chainId) === Number(tsc.chainId)) {
+      tscDeploymentVerified = false;
+      try {
+        await verifyTscDeployment();
+        tscDeploymentVerified = true;
+      } catch (verifyError) {
+        console.warn("TSC deployment verification not passed; keeping writes locked:", verifyError);
+      }
+      setTscReadOnlyMode(true, account);
+      $("walletAddress").textContent = account;
+      $("connect").textContent = shortAddr(account);
       $("connect").classList.add("connected");
-      $("walletAddress").textContent = user;
-      await refreshBalances();
-      $("walletBalance").textContent = $("walletBalance").textContent.replace("NUMN", "TC");
-      $("nativeBalance").textContent = $("nativeBalance").textContent.replace("NUMN", "TC");
-      await refreshPoolOverview();
-      await loadLiquidityInfo();
+      if (tscDeploymentVerified) {
+        signer = await walletProvider.getSigner(account);
+        await refreshBalances();
+        await refreshPoolOverview();
+        await loadLiquidityInfo();
+      }
+      return;
     }
-    return;
-  }
 
-  setTscReadOnlyMode(false);
+    setTscReadOnlyMode(false);
+    if (Number(network.chainId) !== Number(chainId)) {
+      $("connect").textContent = shortAddr(account);
+      $("connect").classList.add("connected");
+      $("walletAddress").textContent = account;
+      $("networkBadge").textContent = `Unsupported network • ${network.chainId}`;
+      throw new Error(`Wallet connected, but network ${network.chainId} is unsupported. Select Numen (${chainId}) or TSC (${tsc?.chainId || "330844"}) manually in your wallet.`);
+    }
 
-  if (Number(network.chainId) !== chainId) {
-    throw new Error(
-      `Wrong network. Wallet is on Chain ID ${network.chainId}. Select Numen Mainnet manually in your wallet to transact on Numen. TSC is currently read-only in this app.`
-    );
-  }
-
-  try {
-    signer = await provider.getSigner();
+    signer = await walletProvider.getSigner(account);
     user = await signer.getAddress();
+    $("connect").textContent = shortAddr(user);
+    $("connect").classList.add("connected");
+    $("walletAddress").textContent = user;
+    $("networkBadge").textContent = `${chainName} • ${chainId}`;
+
+    // Account connection should succeed even if a secondary dashboard RPC read fails.
+    const refreshTasks = [
+      ["native balance", () => refreshBalances()],
+      ["token balance", () => refreshTokenBalance()],
+      ["pool overview", () => refreshPoolOverview()],
+      ["liquidity position", () => loadLiquidityInfo()]
+    ];
+    const failures = [];
+    for (const [label, task] of refreshTasks) {
+      try { await task(); } catch (e) {
+        console.warn(`Wallet connected; ${label} refresh failed:`, e);
+        failures.push(label);
+      }
+    }
+    setStatus(
+      failures.length
+        ? `Wallet connected. Some data could not load: ${failures.join(", ")}.`
+        : "Wallet connected to Numen Mainnet.",
+      failures.length ? "" : "ok"
+    );
+    return;
   } catch (e) {
-    throw new Error(walletErrorMessage(e));
+    if (e?.code === 4001 || e?.code === -32002) throw new Error(walletErrorMessage(e));
+    if (e instanceof Error) throw e;
+    throw new Error("Wallet connection failed. Unlock your wallet, approve the connection, and try again.");
   }
-
-  if (!ethers.isAddress(user)) {
-    throw new Error("Wallet returned an invalid account address.");
-  }
-
-  $("connect").textContent = shortAddr(user);
-  $("connect").classList.add("connected");
-  $("walletAddress").textContent = user;
-  $("networkBadge").textContent = `${chainName} • ${chainId}`;
-
-  await refreshBalances();
-  await refreshTokenBalance();
-  await refreshPoolOverview();
-  await loadLiquidityInfo();
-
-  setStatus("Wallet connected to Numen Mainnet.", "ok");
 }
-
 
 async function assertNumenWalletNetwork() {
   if (!injectedProvider?.request) throw new Error("Connect your wallet first.");
@@ -2336,13 +2338,15 @@ async function init() {
   const eth = await getInjectedProviderAsync();
   if (eth?.on) {
     eth.on("accountsChanged", async (accounts) => {
+      signer = null;
+      user = null;
       if (!accounts || !accounts.length) {
-        signer = null;
-        user = null;
         $("connect").textContent = "Connect Wallet";
         $("connect").classList.remove("connected");
         $("walletAddress").textContent = "Not connected";
-        setStatus("Wallet disconnected.", "");
+        $("walletBalance").textContent = "—";
+        $("nativeBalance").textContent = "—";
+        setStatus("Wallet disconnected. Connect again when ready.", "");
         return;
       }
       try {
