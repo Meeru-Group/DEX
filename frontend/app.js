@@ -156,22 +156,58 @@ function explorerAddress(addr) {
   return `${explorer}/address/${addr}`;
 }
 
+function renderSafeStatus(el, message) {
+  // Status strings may include transaction links, but RPC/wallet errors are untrusted.
+  // Render text by default and allow only links pointing to the configured explorer.
+  const template = document.createElement("template");
+  template.innerHTML = String(message ?? "");
+  const fragment = document.createDocumentFragment();
+  const appendSafe = (parent, node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parent.appendChild(document.createTextNode(node.nodeValue || ""));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.tagName === "BR") {
+      parent.appendChild(document.createElement("br"));
+      return;
+    }
+    if (node.tagName === "A") {
+      let url;
+      try { url = new URL(node.getAttribute("href") || "", window.location.href); } catch {}
+      let trusted = false;
+      try { trusted = !!url && url.protocol === "https:" && url.origin === new URL(explorer).origin; } catch {}
+      if (trusted) {
+        const link = document.createElement("a");
+        link.href = url.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        for (const child of node.childNodes) appendSafe(link, child);
+        parent.appendChild(link);
+        return;
+      }
+    }
+    for (const child of node.childNodes) appendSafe(parent, child);
+  };
+  for (const node of template.content.childNodes) appendSafe(fragment, node);
+  el.replaceChildren(fragment);
+}
 function setStatus(msg, kind = "") {
   const el = $("status");
   if (!el) return;
-  el.innerHTML = msg;
+  renderSafeStatus(el, msg);
   el.className = `status ${kind}`;
 }
 function setPoolStatus(msg, kind = "") {
   const el = $("poolStatus");
   if (!el) return;
-  el.innerHTML = msg;
+  renderSafeStatus(el, msg);
   el.className = `status ${kind}`;
 }
 function setLiqStatus(msg, kind = "") {
   const el = $("liqStatus");
   if (!el) return;
-  el.innerHTML = msg;
+  renderSafeStatus(el, msg);
   el.className = `status ${kind}`;
 }
 function setPriceStatus(msg) {

@@ -3,18 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#07080d">
+<meta name="theme-color" content="#090a12">
+<meta name="description" content="WTMR DEX — non-custodial swaps, pools and liquidity on Numen Mainnet.">
+<meta name="color-scheme" content="dark">
 <title>WTMR DEX — Numen Mainnet</title>
 <link rel="icon" type="image/png" href="assets/wtmr-dex-logo.png">
 <style>
 :root{
- --bg:#07080d;--panel:rgba(18,20,31,.82);--panel2:rgba(11,13,21,.94);
+ --bg:#090a12;--panel:rgba(18,20,31,.82);--panel2:rgba(11,13,21,.94);
  --line:rgba(255,255,255,.09);--text:#f7f8ff;--muted:#9297aa;
  --accent:#8b7cff;--accent2:#5ee7ff;--good:#49e39b;--bad:#ff718d;
  --shadow:0 30px 100px rgba(0,0,0,.45);
 }
 *{box-sizing:border-box}
-html{scroll-behavior:smooth}
+html{scroll-behavior:smooth;scroll-padding-top:90px} body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 body{
  margin:0;min-height:100vh;color:var(--text);
  background:
@@ -31,10 +33,13 @@ body:before{
 }
 a{color:inherit}
 button,input{font:inherit}
-button{cursor:pointer}
+button{cursor:pointer;touch-action:manipulation}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent2);outline-offset:3px}
+button:disabled{cursor:not-allowed;opacity:.55;filter:saturate(.5)}
+::selection{background:rgba(139,124,255,.35);color:#fff}
 .nav{
  height:76px;max-width:1180px;margin:auto;padding:0 18px;display:flex;
- align-items:center;justify-content:space-between;position:relative;z-index:2;
+ align-items:center;justify-content:space-between;position:sticky;top:0;z-index:20;background:rgba(9,10,18,.76);backdrop-filter:blur(22px);border-bottom:1px solid rgba(255,255,255,.055);
 }
 .brand{display:flex;align-items:center;gap:11px;font-weight:900;letter-spacing:-.03em}
 .brand-logo{width:132px;height:46px;object-fit:contain;display:block;filter:drop-shadow(0 0 12px rgba(255,255,255,.12))}
@@ -49,6 +54,7 @@ button{cursor:pointer}
  border-radius:15px;padding:11px 16px;font-weight:800;backdrop-filter:blur(18px);
 }
 .wallet button.connected{background:rgba(73,227,155,.12);border-color:rgba(73,227,155,.28)}
+.skip-link{position:absolute;left:12px;top:-60px;z-index:50;padding:10px 14px;background:#fff;color:#090a12;border-radius:10px;font-weight:800}.skip-link:focus{top:10px}
 main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-index:1}
 .hero{text-align:center;padding:30px 0 28px}
 .eyebrow{
@@ -73,12 +79,13 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 }
 .navtab{flex:1;border:0;background:transparent;color:var(--muted);padding:13px;border-radius:13px;font-weight:850}
 .navtab.active{background:#fff;color:#0a0b11;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.navtab{transition:background .18s ease,color .18s ease,transform .18s ease}.navtab:active{transform:scale(.98)}
 .view{display:none}.view.active{display:block}
 .layout{display:grid;grid-template-columns:minmax(0,720px) 300px;gap:18px;justify-content:center}
 .card{
  background:linear-gradient(145deg,rgba(24,27,42,.92),rgba(11,13,21,.95));
  border:1px solid var(--line);border-radius:28px;padding:18px;box-shadow:var(--shadow);
- backdrop-filter:blur(24px);
+ backdrop-filter:blur(24px);transition:border-color .2s ease,transform .2s ease;
 }
 .swap-card{padding:10px}
 .swapbox{
@@ -166,21 +173,29 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 @media(max-width:800px){.price-grid{grid-template-columns:1fr}}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.side-card{margin:0}}
 @media(max-width:650px){
- .nav{height:68px}.network{display:none}main{padding-top:15px}.hero{padding:20px 0}.hero h1{font-size:51px}.stats{grid-template-columns:1fr}.side{display:block}.amount{font-size:28px}.grid,.grid3,.pool-hero{grid-template-columns:1fr}.card{border-radius:22px}.tabs{position:sticky;top:8px;z-index:5}
+ .nav{height:64px;padding:0 12px}.brand{gap:7px;font-size:13px}.brand-logo{width:94px;height:38px}.network{display:none}
+ main{padding:12px 12px 70px}.hero{padding:22px 0 18px}.hero h1{font-size:clamp(42px,12vw,58px);letter-spacing:-.07em}.hero p{font-size:13px;padding:0 8px}
+ .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:18px}.stat{padding:11px 5px;border-radius:13px}.stat b{font-size:12px}.stat span{font-size:9px;line-height:1.35}
+ .side{display:block}.amount{font-size:clamp(23px,7vw,29px)}.grid,.grid3,.pool-hero{grid-template-columns:1fr}.card{border-radius:21px;padding:14px}.swap-card{padding:9px}
+ .tabs{position:sticky;top:70px;z-index:10;margin:8px auto 14px;padding:4px;gap:2px}.navtab{padding:11px 5px;font-size:12px;border-radius:11px;min-width:0}
+ .token-select{gap:5px;padding:7px 8px;font-size:12px}.primary{padding:15px}.price-chart,.price-chart-empty{height:250px}
 }
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
 </style>
 </head>
 <body>
+<a class="skip-link" href="#mainContent">Skip to app</a>
 <nav class="nav">
  <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="WTMR DEX"><span>WTMR DEX</span></div>
  <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
 </nav>
 
-<main>
+<main id="mainContent">
 <section class="hero">
- <div class="eyebrow"><span class="dot"></span> LIVE ON NUMEN MAINNET</div>
+ <div class="eyebrow"><span class="dot"></span> NUMEN MAINNET · NON-CUSTODIAL</div>
  <h1>Trade without friction.</h1>
- <p>Native NUMN swaps, permissionless pools and liquidity — executed directly on Numen Mainnet with your wallet.</p>
+ <p>Swap native NUMN, explore permissionless pools and manage liquidity — with transactions signed directly in your wallet.</p>
  <div class="stats">
   <div class="stat"><b>0.05%</b><span>Platform fee</span></div>
   <div class="stat"><b>0.30%</b><span>AMM fee</span></div>
