@@ -72,23 +72,35 @@ let signer = null;
 let user = null;
 let activeNetworkMode = "numen";
 
+let tscDeploymentVerified = false;
 function setTscReadOnlyMode(enabled, account = null) {
-  activeNetworkMode = enabled ? "tsc-readonly" : "numen";
-  const txButtons = ["swapAction", "createPool", "addLiquidity", "removeLiquidity"];
-  for (const id of txButtons) {
+  activeNetworkMode = enabled ? (tscDeploymentVerified ? "tsc" : "tsc-readonly") : "numen";
+  const liquidityButtons = ["createPool", "addLiquidity", "removeLiquidity"];
+  for (const id of liquidityButtons) {
     const el = $(id);
-    if (el) el.disabled = enabled;
+    if (el) el.disabled = enabled && !tscDeploymentVerified;
   }
+  // TSC swap routing is a separate integration phase; never expose an enabled swap on TSC.
+  const swapButton = $("swapAction");
+  if (swapButton) swapButton.disabled = enabled;
   const notice = $("tscModeNotice");
-  if (notice) notice.classList.toggle("hidden", !enabled);
+  if (notice) {
+    notice.classList.toggle("hidden", !enabled);
+    notice.innerHTML = enabled
+      ? (tscDeploymentVerified
+        ? "<strong>TSC Mainnet verified.</strong> TSC liquidity actions are enabled after live bytecode and router-state checks. Swaps remain disabled until separately integrated."
+        : "<strong>TSC Mainnet detected.</strong> Liquidity transactions are locked because live deployment verification did not pass. Do not deposit funds.")
+      : "";
+  }
   if (enabled) {
-    signer = null;
     user = account;
-    $("connect").textContent = account ? shortAddr(account) : "TSC Read-only";
+    $("connect").textContent = account ? shortAddr(account) : "Connect Wallet";
     $("connect").classList.toggle("connected", !!account);
     $("walletAddress").textContent = account || "Not connected";
     $("networkBadge").textContent = "TSC Mainnet • 330844";
-    setStatus("TSC Mainnet detected. Trading is locked until the TSC Router ABI and on-chain compatibility checks are completed.", "error");
+    setStatus(tscDeploymentVerified
+      ? "TSC deployment verification passed. Liquidity tools are available."
+      : "TSC is read-only: live contract verification failed or is unavailable.", tscDeploymentVerified ? "ok" : "error");
   }
 }
 
@@ -709,12 +721,30 @@ async function connect() {
 
   const tsc = window.TSC_CHAIN_CONFIG;
   if (tsc && Number(network.chainId) === Number(tsc.chainId)) {
-    let tscAccount = null;
+    provider = new ethers.BrowserProvider(eth, "any");
+    const accounts = await eth.request({ method: "eth_accounts" });
+    const tscAccount = accounts?.[0] || null;
+    tscDeploymentVerified = false;
     try {
-      const accounts = await eth.request({ method: "eth_accounts" });
-      tscAccount = accounts?.[0] || null;
-    } catch {}
+      await verifyTscDeployment();
+      tscDeploymentVerified = true;
+    } catch (verifyError) {
+      console.error("TSC deployment verification failed:", verifyError);
+    }
     setTscReadOnlyMode(true, tscAccount);
+    if (!tscAccount) return;
+    if (tscDeploymentVerified) {
+      signer = await provider.getSigner();
+      user = await signer.getAddress();
+      $("connect").textContent = shortAddr(user);
+      $("connect").classList.add("connected");
+      $("walletAddress").textContent = user;
+      await refreshBalances();
+      $("walletBalance").textContent = $("walletBalance").textContent.replace("NUMN", "TC");
+      $("nativeBalance").textContent = $("nativeBalance").textContent.replace("NUMN", "TC");
+      await refreshPoolOverview();
+      await loadLiquidityInfo();
+    }
     return;
   }
 
@@ -762,6 +792,265 @@ async function assertNumenWalletNetwork() {
   if (!signer || !user) throw new Error("Connect your wallet first.");
 }
 
+
+const TSC_ROUTER_ABI = [
+  "function createNativePair(address) returns(address)",
+  "function getNativePair(address) view returns(address)",
+  "function addLiquidityTC(address,uint256,uint256,uint256,uint256,address,uint256) payable returns(uint256)",
+  "function removeLiquidityTC(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
+  "function factory() view returns(address)",
+  "function wtc() view returns(address)",
+  "function feeRecipient() view returns(address)"
+];
+const TSC_FACTORY_ABI = [
+  "function getPair(address,address) view returns(address)",
+  "function allPairsLength() view returns(uint256)",
+  "function allPairs(uint256) view returns(address)"
+];
+const TSC_PAIR_ABI = [
+  "function token0() view returns(address)",
+  "function token1() view returns(address)",
+  "function getReserves() view returns(uint112,uint112,uint32)",
+  "function totalSupply() view returns(uint256)",
+  "function balanceOf(address) view returns(uint256)",
+  "function allowance(address,address) view returns(uint256)",
+  "function approve(address,uint256) returns(bool)"
+];
+
+function tscConfig() {
+  const c = window.TSC_CHAIN_CONFIG;
+  if (!c || Number(c.chainId) !== 330844 || !c.contracts) {
+    throw new Error("TSC chain configuration is missing or has an unexpected chain ID.");
+  }
+  return c;
+}
+function tscExplorerTx(hash) {
+  return `${tscConfig().explorer}/tx/${hash}`;
+}
+function tscExplorerAddress(address) {
+  return `${tscConfig().explorer}/address/${address}`;
+}
+function tscRouter(signerOrProvider = provider) {
+  const c = tscConfig();
+  return new ethers.Contract(c.contracts.router, TSC_ROUTER_ABI, signerOrProvider);
+}
+function tscFactory(signerOrProvider = provider) {
+  const c = tscConfig();
+  return new ethers.Contract(c.contracts.factory, TSC_FACTORY_ABI, signerOrProvider);
+}
+async function verifyTscDeployment() {
+  const c = tscConfig();
+  const manifest = window.TSC_DEPLOYMENT_MANIFEST;
+  if (!manifest?.runtimeCodeHashes) {
+    throw new Error("TSC deployment hash manifest is not loaded; refusing to enable liquidity writes.");
+  }
+  const addresses = {
+    factory: c.contracts.factory,
+    wrappedTC: c.contracts.wrappedTC,
+    router: c.contracts.router
+  };
+  for (const [key, address] of Object.entries(addresses)) {
+    if (!ethers.isAddress(address)) throw new Error(`Invalid TSC ${key} address.`);
+    const code = await provider.getCode(address);
+    if (!code || code === "0x") throw new Error(`No deployed bytecode at TSC ${key} address.`);
+    const actual = ethers.keccak256(code).toLowerCase();
+    const expected = String(manifest.runtimeCodeHashes[key] || "").toLowerCase();
+    if (!expected || actual !== expected) {
+      throw new Error(`TSC ${key} runtime bytecode hash mismatch. Liquidity writes remain disabled.`);
+    }
+  }
+  const r = tscRouter(provider);
+  const [factoryAddress, wtcAddress, feeRecipientAddress] = await Promise.all([
+    r.factory(), r.wtc(), r.feeRecipient()
+  ]);
+  if (factoryAddress.toLowerCase() !== addresses.factory.toLowerCase()) {
+    throw new Error("TSC Router factory() does not match deployment manifest.");
+  }
+  if (wtcAddress.toLowerCase() !== addresses.wrappedTC.toLowerCase()) {
+    throw new Error("TSC Router wtc() does not match WrappedTC deployment.");
+  }
+  if (feeRecipientAddress.toLowerCase() !== String(manifest.feeRecipient).toLowerCase()) {
+    throw new Error("TSC Router feeRecipient() does not match deployment manifest.");
+  }
+  return true;
+}
+async function assertTscWalletNetwork() {
+  const c = tscConfig();
+  if (!injectedProvider?.request) throw new Error("Connect your wallet first.");
+  const chainHex = await injectedProvider.request({ method: "eth_chainId" });
+  const currentChain = Number(BigInt(chainHex));
+  if (currentChain !== Number(c.chainId)) {
+    signer = null;
+    throw new Error(`Transaction blocked: select TSC Mainnet (${c.chainId}) manually in your wallet.`);
+  }
+  if (!tscDeploymentVerified) throw new Error("TSC deployment verification has not passed. Transactions are disabled.");
+  if (!signer || !user) throw new Error("Connect your wallet first.");
+}
+async function tscGetPair(token) {
+  const c = tscConfig();
+  return await tscFactory(provider).getPair(c.contracts.wrappedTC, token);
+}
+async function tscReadPool(token) {
+  if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
+  const pairAddress = await tscGetPair(token);
+  if (pairAddress === ethers.ZeroAddress) return null;
+  const code = await provider.getCode(pairAddress);
+  if (!code || code === "0x") throw new Error("TSC Factory returned a pair without deployed bytecode.");
+  const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, provider);
+  const [t0, t1, reserves, totalSupply, meta] = await Promise.all([
+    pair.token0(), pair.token1(), pair.getReserves(), pair.totalSupply(), tokenMeta(token)
+  ]);
+  const wtc = tscConfig().contracts.wrappedTC.toLowerCase();
+  const nativeIs0 = t0.toLowerCase() === wtc;
+  if (!nativeIs0 && t1.toLowerCase() !== wtc) throw new Error("TSC pair does not contain WrappedTC.");
+  const tokenIs0 = t0.toLowerCase() === token.toLowerCase();
+  return {
+    pair: pairAddress,
+    token0: t0,
+    token1: t1,
+    numN: nativeIs0 ? reserves[0] : reserves[1],
+    tokenReserve: tokenIs0 ? reserves[0] : reserves[1],
+    lpSupply: totalSupply,
+    symbol: meta.symbol,
+    decimals: meta.dec,
+    nativeSymbol: "TC"
+  };
+}
+async function tscCreateNativePair(token) {
+  await assertTscWalletNetwork();
+  const c = tscConfig();
+  if (token.toLowerCase() === c.contracts.wrappedTC.toLowerCase()) {
+    throw new Error("WrappedTC cannot be paired with itself.");
+  }
+  const router = tscRouter(signer);
+  const existing = await tscGetPair(token);
+  if (existing !== ethers.ZeroAddress) return existing;
+  await router.createNativePair.staticCall(token);
+  const gasLimit = await realSafeGasLimit(router, "createNativePair", [token]);
+  setPoolStatus("TSC pair creation preflight passed. Confirm the transaction in your wallet…");
+  const tx = await router.createNativePair(token, { gasLimit });
+  setPoolStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
+  const receipt = await tx.wait();
+  if (!receipt || Number(receipt.status) !== 1) throw new Error("TSC pair creation reverted.");
+  const pair = await tscGetPair(token);
+  if (pair === ethers.ZeroAddress) throw new Error("TSC Factory did not return the newly created pair.");
+  await renderPool(token);
+  return pair;
+}
+async function tscAddLiquidity() {
+  await assertTscWalletNetwork();
+  const token = $("liqToken").value.trim();
+  const tcText = $("liqNumN").value.trim();
+  const tokenText = $("liqTokenAmount").value.trim();
+  if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
+  if (!tcText || !tokenText) throw new Error("Enter both TC and token amounts.");
+  const rawTC = ethers.parseEther(tcText);
+  if (rawTC <= 0n) throw new Error("TC amount must be greater than zero.");
+  const meta = await tokenMeta(token);
+  const rawToken = ethers.parseUnits(tokenText, meta.dec);
+  if (rawToken <= 0n) throw new Error("Token amount must be greater than zero.");
+  const [tcBalance, tokenBalance] = await Promise.all([
+    provider.getBalance(user), meta.c.balanceOf(user)
+  ]);
+  if (tcBalance < rawTC) throw new Error("Insufficient TC balance for the requested liquidity.");
+  if (tokenBalance < rawToken) throw new Error(`Insufficient ${meta.symbol} balance.`);
+  const pair = await tscCreateNativePair(token);
+  const router = tscRouter(signer);
+  const tokenContract = new ethers.Contract(token, ERC20_ABI, signer);
+  const allowance = await tokenContract.allowance(user, tscConfig().contracts.router);
+  if (allowance < rawToken) {
+    await tokenContract.approve.staticCall(tscConfig().contracts.router, rawToken);
+    setLiqStatus(`Approve ${meta.symbol} for the TSC Router in your wallet…`);
+    const approval = await tokenContract.approve(tscConfig().contracts.router, rawToken);
+    const approvalReceipt = await approval.wait();
+    if (!approvalReceipt || Number(approvalReceipt.status) !== 1) throw new Error("TSC token approval reverted.");
+  }
+  const expiry = deadline();
+  const args = [token, rawToken, 0n, 0n, 0n, user, expiry];
+  await router.addLiquidityTC.staticCall(...args, { value: rawTC });
+  const gasLimit = await realSafeGasLimit(router, "addLiquidityTC", args, { value: rawTC });
+  setLiqStatus(`TSC liquidity preflight passed for pair ${shortAddr(pair)}. Confirm TC + ${meta.symbol} deposit in your wallet…`);
+  const tx = await router.addLiquidityTC(...args, { value: rawTC, gasLimit });
+  setLiqStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
+  const receipt = await tx.wait();
+  if (!receipt || Number(receipt.status) !== 1) throw new Error("TSC liquidity transaction reverted.");
+  setLiqStatus("TC + token liquidity added successfully on TSC Mainnet.", "ok");
+  await refreshTscLiquidityView(token, receipt.blockNumber);
+}
+async function tscRemoveLiquidity() {
+  await assertTscWalletNetwork();
+  const token = $("liqToken").value.trim();
+  const lpText = $("removeLp").value.trim();
+  if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
+  if (!lpText) throw new Error("Enter LP token amount.");
+  const p = await tscReadPool(token);
+  if (!p) throw new Error("No TSC TC/token pool exists for this token.");
+  const lpRaw = ethers.parseUnits(lpText, 18);
+  if (lpRaw <= 0n) throw new Error("LP amount must be greater than zero.");
+  const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, signer);
+  const currentLp = await pair.balanceOf(user);
+  if (currentLp < lpRaw) throw new Error(`Insufficient LP balance. Available: ${ethers.formatEther(currentLp)}.`);
+  const routerAddress = tscConfig().contracts.router;
+  const allowance = await pair.allowance(user, routerAddress);
+  if (allowance < lpRaw) {
+    await pair.approve.staticCall(routerAddress, lpRaw);
+    setLiqStatus("Approve LP tokens for the TSC Router in your wallet…");
+    const approval = await pair.approve(routerAddress, lpRaw);
+    const ar = await approval.wait();
+    if (!ar || Number(ar.status) !== 1) throw new Error("TSC LP approval reverted.");
+  }
+  const router = tscRouter(signer);
+  const args = [token, lpRaw, 0n, 0n, user, deadline()];
+  await router.removeLiquidityTC.staticCall(...args);
+  const gasLimit = await realSafeGasLimit(router, "removeLiquidityTC", args);
+  setLiqStatus("TSC removal preflight passed. Confirm LP withdrawal in your wallet…");
+  const tx = await router.removeLiquidityTC(...args, { gasLimit });
+  setLiqStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
+  const receipt = await tx.wait();
+  if (!receipt || Number(receipt.status) !== 1) throw new Error("TSC liquidity removal reverted.");
+  setLiqStatus("Liquidity removed successfully from TSC Mainnet.", "ok");
+  await refreshTscLiquidityView(token, receipt.blockNumber);
+}
+async function refreshTscLiquidityView(token, blockNumber) {
+  if (blockNumber) await syncAfterTransaction(blockNumber);
+  await refreshBalances();
+  await renderPool(token);
+  await loadLiquidityInfo();
+  await refreshPoolOverview();
+}
+async function renderTscPoolList() {
+  const list = $("poolList");
+  if (!list || !provider) return;
+  const f = tscFactory(provider);
+  const total = Number(await f.allPairsLength());
+  const rows = [];
+  for (let i = 0; i < Math.min(total, 50); i++) {
+    const pairAddress = await f.allPairs(i);
+    const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, provider);
+    try {
+      const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
+      const wtc = tscConfig().contracts.wrappedTC.toLowerCase();
+      const nativeIs0 = t0.toLowerCase() === wtc;
+      const nativeIs1 = t1.toLowerCase() === wtc;
+      if (!nativeIs0 && !nativeIs1) continue;
+      const tokenAddress = nativeIs0 ? t1 : t0;
+      const tokenIs0 = t0.toLowerCase() === tokenAddress.toLowerCase();
+      const meta = await tokenMeta(tokenAddress);
+      const tcReserve = nativeIs0 ? reserves[0] : reserves[1];
+      const tokenReserve = tokenIs0 ? reserves[0] : reserves[1];
+      rows.push(`<button class="pool-row" data-token="${tokenAddress}"><span><b>TC / ${escapeHtml(meta.symbol)}</b><small>${shortAddr(pairAddress)}</small></span><span><b>${fmt(ethers.formatEther(tcReserve), 4)} TC</b><small>${fmt(ethers.formatUnits(tokenReserve, meta.dec), 4)} ${escapeHtml(meta.symbol)}</small></span></button>`);
+    } catch (e) { console.warn("Skipping unreadable TSC pair", e); }
+  }
+  list.innerHTML = rows.length ? rows.join("") : `<div class="pool-empty"><b>No TSC TC/token pools yet</b><span>Create a pair and add liquidity to seed the first pool.</span></div>`;
+  list.querySelectorAll(".pool-row").forEach(row => row.addEventListener("click", () => {
+    $("poolToken").value = row.dataset.token;
+    $("liqToken").value = row.dataset.token;
+    renderPool(row.dataset.token);
+    loadLiquidityInfo();
+    document.querySelector('[data-view="liqView"]')?.click();
+  }));
+}
+
 async function tokenMeta(token) {
   if (!ethers.isAddress(token)) throw new Error("Invalid ERC-20 address.");
   const c = new ethers.Contract(token, ERC20_ABI, provider);
@@ -776,8 +1065,9 @@ async function tokenMeta(token) {
 async function refreshBalances() {
   if (!provider || !user) return;
   const bal = await provider.getBalance(user);
-  $("walletBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} NUMN`;
-  $("nativeBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} NUMN`;
+  const nativeSymbol = activeNetworkMode === "tsc" ? "TC" : "NUMN";
+  $("walletBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} ${nativeSymbol}`;
+  $("nativeBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} ${nativeSymbol}`;
 }
 
 async function refreshTokenBalance() {
@@ -914,6 +1204,12 @@ async function renderPoolList() {
 async function refreshPoolOverview() {
   if (!provider) return;
   try {
+    if (activeNetworkMode === "tsc") {
+      const total = await tscFactory(provider).allPairsLength();
+      $("poolCount").textContent = `${total.toString()} TSC pool${total === 1n ? "" : "s"}`;
+      await renderTscPoolList();
+      return;
+    }
     const f = new ethers.Contract(factory, FACTORY_ABI, provider);
     const total = await f.allPairsLength();
     const el = $("poolCount");
@@ -926,6 +1222,30 @@ async function refreshPoolOverview() {
 }
 
 async function renderPool(token) {
+  if (activeNetworkMode === "tsc" && provider && ethers.isAddress(token)) {
+    try {
+      const p = await tscReadPool(token);
+      if (!p) {
+        $("poolCard")?.classList.add("hidden");
+        setPoolStatus("No TSC TC / token pool exists on-chain yet.", "");
+        return;
+      }
+      $("poolCard").classList.remove("hidden");
+      $("pairLink").textContent = shortAddr(p.pair);
+      $("pairLink").href = tscExplorerAddress(p.pair);
+      $("reserveNumN").textContent = `${fmt(ethers.formatEther(p.numN), 6)} TC`;
+      $("reserveToken").textContent = `${fmt(ethers.formatUnits(p.tokenReserve, p.decimals), 6)} ${p.symbol}`;
+      $("lpSupply").textContent = fmt(ethers.formatEther(p.lpSupply), 6);
+      $("poolPrice").textContent = p.tokenReserve > 0n
+        ? `${fmt(ethers.formatEther(p.numN) / Number(ethers.formatUnits(p.tokenReserve, p.decimals)), 8)} TC / ${p.symbol}`
+        : "—";
+      setPoolStatus("Live TSC pool data read from the chain.", "ok");
+    } catch (e) {
+      $("poolCard")?.classList.add("hidden");
+      setPoolStatus(cleanRpcError(e), "error");
+    }
+    return;
+  }
   if (!provider || !ethers.isAddress(token)) {
     $("poolCard")?.classList.add("hidden");
     return;
@@ -1432,6 +1752,17 @@ async function createPairForLiquidity(token) {
 }
 
 async function createPair() {
+  if (activeNetworkMode === "tsc") {
+    try {
+      await assertTscWalletNetwork();
+      const token = $("poolToken").value.trim() || $("token").value.trim();
+      if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
+      const pair = await tscCreateNativePair(token);
+      setPoolStatus(`TSC TC / token pair ready: ${shortAddr(pair)}`, "ok");
+      await refreshTscLiquidityView(token);
+    } catch (e) { setPoolStatus(cleanRpcError(e), "error"); }
+    return;
+  }
   try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
 
   try {
@@ -1625,6 +1956,10 @@ async function addLiquidityDirectNative({ token, pair, rawNumN, rawToken, meta }
 }
 
 async function addLiquidity() {
+  if (activeNetworkMode === "tsc") {
+    try { await tscAddLiquidity(); } catch (e) { setLiqStatus(cleanRpcError(e), "error"); }
+    return;
+  }
   try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
 
   try {
@@ -1688,6 +2023,32 @@ async function addLiquidity() {
 }
 
 async function loadLiquidityInfo() {
+  if (activeNetworkMode === "tsc" && provider && user) {
+    const token = $("liqToken").value.trim();
+    if (!ethers.isAddress(token)) {
+      $("lpBalance").textContent = "Enter token";
+      $("pairForRemove").textContent = "—";
+      return;
+    }
+    try {
+      const p = await tscReadPool(token);
+      if (!p) {
+        $("lpBalance").textContent = "No pool";
+        $("pairForRemove").textContent = "—";
+        return;
+      }
+      const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, provider);
+      const lp = await pair.balanceOf(user);
+      $("lpBalance").textContent = `${fmt(ethers.formatEther(lp), 6)} TLP`;
+      $("pairForRemove").textContent = shortAddr(p.pair);
+      setLiqStatus(lp > 0n ? `Live TSC LP position: ${fmt(ethers.formatEther(lp), 6)} TLP.` : "Pool exists; this wallet has no TSC LP tokens.", lp > 0n ? "ok" : "");
+    } catch (e) {
+      $("lpBalance").textContent = "Read error";
+      $("pairForRemove").textContent = "—";
+      setLiqStatus(cleanRpcError(e), "error");
+    }
+    return;
+  }
   if (!provider || !user) {
     $("lpBalance").textContent = "Connect wallet";
     $("pairForRemove").textContent = "—";
@@ -1742,6 +2103,10 @@ async function loadLiquidityInfo() {
 }
 
 async function removeLiquidity() {
+  if (activeNetworkMode === "tsc") {
+    try { await tscRemoveLiquidity(); } catch (e) { setLiqStatus(cleanRpcError(e), "error"); }
+    return;
+  }
   try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
 
   try {

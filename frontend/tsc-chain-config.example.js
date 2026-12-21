@@ -1,9 +1,9 @@
-// TSC Mainnet configuration. The dedicated tsc.html interface uses the same values.
+// TSC Mainnet configuration used by the unified Multi-Chain DEX.
 window.TSC_CHAIN_CONFIG = {
   chainName: "TSC Mainnet",
   chainId: 330844,
-  rpc: "https://mainnet-rpc.tscscan.com",
-  fallbackRpc: "https://330844.rpc.thirdweb.com",
+  rpc: "https://330844.rpc.thirdweb.com",
+  fallbackRpc: "https://mainnet-rpc.tscscan.com",
   explorer: "https://tscscan.com",
   nativeCurrency: { name: "TTcoin", symbol: "TC", decimals: 18 },
   contracts: {
@@ -12,6 +12,7 @@ window.TSC_CHAIN_CONFIG = {
     router: "0xCbD247Aa8F060ed8c612159B6f1713Eae59ad1F4"
   },
   enabled: true,
-  tradingInterface: "tsc.html",
-  routing: "direct-pair-only"
+  tradingInterface: "index.html",
+  routing: "direct-pair-only",
+  liquidity: "TC-token"
 };

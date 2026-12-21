@@ -177,7 +177,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 @media(max-width:800px){.price-grid{grid-template-columns:1fr}}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.side-card{margin:0}}
 @media(max-width:650px){
- .nav{height:64px;padding:0 12px}.brand{gap:7px;font-size:13px}.brand-logo{width:94px;height:38px}.network{display:none}
+ .nav{height:64px;padding:0 10px;gap:8px}.brand{gap:8px;font-size:12px;min-width:0}.brand-logo{width:94px;height:38px}.wallet{flex:0 0 auto}.wallet button{padding:9px 11px;font-size:12px;border-radius:12px}.network{display:none}
  main{padding:12px 12px 70px}.hero{padding:22px 0 18px}.hero h1{font-size:clamp(42px,12vw,58px);letter-spacing:-.07em}.hero p{font-size:13px;padding:0 8px}
  .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:18px}.stat{padding:11px 5px;border-radius:13px}.stat b{font-size:12px}.stat span{font-size:9px;line-height:1.35}
  .side{display:block}.amount{font-size:clamp(23px,7vw,29px)}.grid,.grid3,.pool-hero{grid-template-columns:1fr}.card{border-radius:21px;padding:14px}.swap-card{padding:9px}
@@ -191,22 +191,22 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <body>
 <a class="skip-link" href="#mainContent">Skip to app</a>
 <nav class="nav">
- <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="Multi-Chain DEX"><span>Multi-Chain DEX</span></div>
+ <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="WTMR DEX"><span>Multi-Chain DEX</span></div>
  <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
 </nav>
 
 <main id="mainContent">
 <div id="tscModeNotice" class="notice hidden" role="status" aria-live="polite">
- <strong>TSC Mainnet detected.</strong> Wallet is connected to TSC. This website is in safe read-only mode for TSC until the deployed TSC Router ABI and on-chain factory/router compatibility are verified. Numen transactions remain available after switching back to Numen Mainnet.
+ <strong>TSC Mainnet detected.</strong> TSC is currently read-only while its deployed Router ABI, bytecode and on-chain factory/router compatibility are independently verified. No automatic wallet network switching is performed. Select Numen Mainnet manually in your wallet to use Numen transactions.
 </div>
 <section class="hero">
  <div class="eyebrow"><span class="dot"></span> MULTI-CHAIN · NON-CUSTODIAL</div>
  <h1>Trade without friction.</h1>
- <p>Swap native NUMN, explore permissionless pools and manage liquidity — with transactions signed directly in your wallet.</p>
+ <p>Trade across supported networks, explore permissionless pools and manage liquidity — with transactions signed directly in your wallet.</p>
  <div class="stats">
   <div class="stat"><b>0.05%</b><span>Platform fee</span></div>
   <div class="stat"><b>0.30%</b><span>AMM fee</span></div>
-  <div class="stat"><b>32026</b><span>Numen Chain ID</span></div>
+  <div class="stat"><b>2 Networks</b><span>Numen 32026 · TSC 330844</span></div>
  </div>
 </section>
 
@@ -355,7 +355,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   <div class="sectionhead"><div><h2 style="margin:0">Liquidity</h2><div class="small" style="color:#777d90;margin-top:4px">Supply liquidity and receive NLP LP tokens</div></div></div>
   <div class="grid">
    <input id="liqToken" class="input" placeholder="ERC-20 token address">
-   <input id="liqNumN" class="input" placeholder="NUMN amount" inputmode="decimal">
+   <input id="liqNumN" class="input" placeholder="NUMN / TC amount" inputmode="decimal">
    <input id="liqTokenAmount" class="input" placeholder="Token amount" inputmode="decimal">
    <input id="removeLp" class="input" placeholder="LP tokens to remove" inputmode="decimal">
   </div>
@@ -369,7 +369,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   </div>
   <div class="small" style="margin-top:8px;color:#777d90">Pair: <span id="pairForRemove">—</span></div>
   <div id="liqStatus" class="status"></div>
-  <div class="small" style="margin-top:8px;color:#777d90">Safety: the Add liquidity button activates only when both amounts are &gt; 0. A live RPC preflight and gas simulation must pass before your wallet is asked to sign.</div>
+  <div class="small" style="margin-top:8px;color:#777d90">Safety: TSC liquidity writes unlock only after deployed bytecode hashes and Router factory / WrappedTC / fee-recipient state match the deployment manifest. RPC simulation must pass before your wallet is asked to sign.</div>
   <button id="loadLiq" class="secondary" style="margin-top:10px;width:100%">Refresh liquidity position</button>
   <div class="notice">This is custom AMM/router code and is not independently audited. Use controlled amounts until you have completed your own contract review and testing.</div>
  </div>
@@ -384,6 +384,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
 <script src="config.js"></script>
 <script src="tsc-chain-config.example.js"></script>
+<script>window.TSC_DEPLOYMENT_MANIFEST = {"network": {"name": "TSC Mainnet", "chainId": 330844, "rpc": "https://330844.rpc.thirdweb.com", "explorer": "https://tscscan.com", "nativeCurrency": {"name": "TTcoin", "symbol": "TC", "decimals": 18}}, "deployer": "0x24378e467264744246C12e1a8B003Af97C1393Cb", "feeRecipient": "0x24378e467264744246C12e1a8B003Af97C1393Cb", "contracts": {"factory": "0x20bb7aD9637e31f19aBbb28E3D5a214B9B164Db1", "wrappedTC": "0x3d072d68bAeC66f4C99646e5C14E9abcBDE2c097", "router": "0xCbD247Aa8F060ed8c612159B6f1713Eae59ad1F4"}, "transactions": {"factory": "0xb11ff30c624f8a4049be1cd439e97b0d6cbd3abdc63fe3b57502d49fc2fa6526", "wrappedTC": "0xb4a0c32af55aae4dc915c41630cb557caf054a59cfb1866486d4e277c72200b7", "router": "0x596c948a5f378b2190755d6590b188415650cfcabeaee76906bcc4b57971c7c1"}, "runtimeCodeHashes": {"factory": "0xb7db03577f9b16b9378e8483a58f12a140207a11150b63c8d34f3f411a1db1fd", "wrappedTC": "0x422abf867a8618ecc969c6264be1017ceaf69e45e897438a3c944ae5047e791d", "router": "0xfb1039a12f0b92980899ec9a4f785477919e58747e69800250daf8002cf8f945"}, "status": "deployed-code-and-constructor-state-checked; source-verification-and-audit-pending"};</script>
 <script src="app.js"></script>
 </body>
 </html>
