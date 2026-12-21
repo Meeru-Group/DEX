@@ -74,8 +74,6 @@ let activeNetworkMode = "numen";
 
 function setTscReadOnlyMode(enabled, account = null) {
   activeNetworkMode = enabled ? "tsc-readonly" : "numen";
-  const networkSelector = $("networkSelector");
-  if (networkSelector) networkSelector.value = enabled ? "330844" : "32026";
   const txButtons = ["swapAction", "createPool", "addLiquidity", "removeLiquidity"];
   for (const id of txButtons) {
     const el = $(id);
@@ -94,27 +92,6 @@ function setTscReadOnlyMode(enabled, account = null) {
   }
 }
 
-async function addOrSwitchTscNetwork() {
-  const eth = await getInjectedProviderAsync();
-  if (!eth?.request) throw new Error("No injected wallet found. Open this website in MetaMask or another EIP-1193 wallet.");
-  const tsc = window.TSC_CHAIN_CONFIG;
-  if (!tsc) throw new Error("TSC network configuration failed to load.");
-  await eth.request({
-    method: "wallet_addEthereumChain",
-    params: [{
-      chainId: "0x" + Number(tsc.chainId).toString(16),
-      chainName: tsc.chainName,
-      nativeCurrency: tsc.nativeCurrency,
-      rpcUrls: [tsc.rpc, tsc.fallbackRpc].filter(Boolean),
-      blockExplorerUrls: [tsc.explorer]
-    }]
-  });
-  await eth.request({
-    method: "wallet_switchEthereumChain",
-    params: [{ chainId: "0x" + Number(tsc.chainId).toString(16) }]
-  });
-  return true;
-}
 let swapMode = "buy";
 let lastQuote = null;
 const recentPairs = new Map();
@@ -744,53 +721,8 @@ async function connect() {
   setTscReadOnlyMode(false);
 
   if (Number(network.chainId) !== chainId) {
-    try {
-      await eth.request({
-        method: "wallet_switchEthereumChain",
-        params: [{ chainId: "0x" + chainId.toString(16) }]
-      });
-    } catch (e) {
-      const switchCode = e?.code ?? e?.data?.originalError?.code;
-
-      if (switchCode === 4902) {
-        try {
-          await eth.request({
-            method: "wallet_addEthereumChain",
-            params: [{
-              chainId: "0x" + chainId.toString(16),
-              chainName,
-              nativeCurrency: {
-                name: "NUMN",
-                symbol: "NUMN",
-                decimals: 18
-              },
-              rpcUrls: [rpc],
-              blockExplorerUrls: [explorer]
-            }]
-          });
-
-          await eth.request({
-            method: "wallet_switchEthereumChain",
-            params: [{ chainId: "0x" + chainId.toString(16) }]
-          });
-        } catch (addError) {
-          throw new Error(walletErrorMessage(addError));
-        }
-      } else {
-        throw new Error(
-          `Switch wallet to ${chainName} (Chain ID ${chainId}). ${walletErrorMessage(e)}`
-        );
-      }
-    }
-
-    // Recreate provider after wallet network change so ethers reads the new chain.
-    provider = new ethers.BrowserProvider(eth, "any");
-    network = await provider.getNetwork();
-  }
-
-  if (Number(network.chainId) !== chainId) {
     throw new Error(
-      `Wrong network. Wallet is on Chain ID ${network.chainId}; Numen Mainnet requires ${chainId}.`
+      `Wrong network. Wallet is on Chain ID ${network.chainId}. Select Numen Mainnet manually in your wallet to transact on Numen. TSC is currently read-only in this app.`
     );
   }
 
@@ -816,6 +748,18 @@ async function connect() {
   await loadLiquidityInfo();
 
   setStatus("Wallet connected to Numen Mainnet.", "ok");
+}
+
+
+async function assertNumenWalletNetwork() {
+  if (!injectedProvider?.request) throw new Error("Connect your wallet first.");
+  const chainHex = await injectedProvider.request({ method: "eth_chainId" });
+  const currentChain = Number(BigInt(chainHex));
+  if (currentChain !== chainId) {
+    signer = null;
+    throw new Error(`Transaction blocked: wallet chain changed to ${currentChain}. Numen Mainnet (${chainId}) is required.`);
+  }
+  if (!signer || !user) throw new Error("Connect your wallet first.");
 }
 
 async function tokenMeta(token) {
@@ -963,7 +907,7 @@ async function renderPoolList() {
       list.insertAdjacentHTML("beforeend", `<div class="pool-more">Showing first ${count} of ${total} pools.</div>`);
     }
   } catch (e) {
-    list.innerHTML = `<div class="pool-empty">Could not load pools: ${e.shortMessage || e.message}</div>`;
+    list.innerHTML = `<div class="pool-empty">Could not load pools: ${escapeHtml(e.shortMessage || e.message)}</div>`;
   }
 }
 
@@ -1079,6 +1023,8 @@ function setSwapMode(mode) {
 }
 
 async function executeSwap() {
+  try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
+
   try {
     requireRouter();
     if (!signer) await connect();
@@ -1120,7 +1066,7 @@ async function executeSwap() {
       const tx = await router.swapExactNUMNForTokens(
         min, token, user, expiry, { value: raw, gasLimit }
       );
-      setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
+      setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
       const receipt = await tx.wait();
       if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Swap transaction reverted on-chain.");
     } else {
@@ -1166,7 +1112,7 @@ async function executeSwap() {
       const tx = await router.swapExactTokensForNUMN(
         raw, min, token, user, expiry, { gasLimit }
       );
-      setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
+      setStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
       const receipt = await tx.wait();
       if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Swap transaction reverted on-chain.");
     }
@@ -1451,7 +1397,7 @@ async function createPairForLiquidity(token) {
   setLiqStatus(`Live RPC simulation passed. Estimated gas: ${gasLimit.toString()}. Confirm real pool creation in your wallet…`);
   const tx = await router.createNativePair(token, { gasLimit });
   setLiqStatus(
-    `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+    `Pool creation submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`
   );
 
   const receipt = await tx.wait();
@@ -1486,6 +1432,8 @@ async function createPairForLiquidity(token) {
 }
 
 async function createPair() {
+  try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
+
   try {
     requireRouter();
     if (!signer) await connect();
@@ -1521,7 +1469,7 @@ async function createPair() {
     const tx = await router.createNativePair(token, { gasLimit });
 
     setPoolStatus(
-      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`
     );
 
     const receipt = await tx.wait();
@@ -1566,7 +1514,7 @@ async function createPair() {
     $("poolToken").value = token;
 
     setPoolStatus(
-      `Pool created on-chain: <a href="${explorerAddress(pairAddress)}" target="_blank" rel="noopener">${shortAddr(pairAddress)}</a>`,
+      `Pool created on-chain: <a href="${explorerAddress(pairAddress)}" target="_blank" rel="noopener noreferrer">${shortAddr(pairAddress)}</a>`,
       "ok"
     );
 
@@ -1677,6 +1625,8 @@ async function addLiquidityDirectNative({ token, pair, rawNumN, rawToken, meta }
 }
 
 async function addLiquidity() {
+  try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
+
   try {
     requireRouter();
     if (!signer) await connect();
@@ -1707,7 +1657,7 @@ async function addLiquidity() {
       const tx = await router.addLiquidityNUMN(
         token, rawToken, 0, user, expiry, { value: rawNumN, gasLimit }
       );
-      setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`);
+      setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
       const receipt = await tx.wait();
       if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Liquidity transaction reverted on-chain.");
       setLiqStatus("Liquidity added successfully through the live router.", "ok");
@@ -1792,6 +1742,8 @@ async function loadLiquidityInfo() {
 }
 
 async function removeLiquidity() {
+  try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
+
   try {
     requireRouter();
     if (!signer) await connect();
@@ -1857,7 +1809,7 @@ async function removeLiquidity() {
     );
 
     setLiqStatus(
-      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener">${shortAddr(tx.hash)}</a>`
+      `Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`
     );
 
     const receipt = await tx.wait();
@@ -1946,38 +1898,6 @@ async function init() {
 
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", () => setSwapMode(b.dataset.mode));
-  });
-
-  $("networkSelector")?.addEventListener("change", async (event) => {
-    const targetChain = Number(event.target.value);
-    try {
-      const eth = await getInjectedProviderAsync();
-      if (!eth?.request) throw new Error("Connect an EVM wallet first.");
-      if (targetChain === 330844) {
-        await addOrSwitchTscNetwork();
-        setStatus("Switched to TSC Mainnet in the same Numen DEX page. TSC trading remains locked until live bytecode and router-state verification passes.", "ok");
-      } else if (targetChain === 32026) {
-        await eth.request({
-          method: "wallet_switchEthereumChain",
-          params: [{ chainId: "0x" + (32026).toString(16) }]
-        });
-        setStatus("Switching back to Numen Mainnet…", "ok");
-      } else {
-        throw new Error("Unsupported network selection.");
-      }
-    } catch (e) {
-      event.target.value = activeNetworkMode === "tsc-readonly" ? "330844" : "32026";
-      setStatus(walletErrorMessage(e), "error");
-    }
-  });
-
-  $("addTscNetwork")?.addEventListener("click", async () => {
-    try {
-      await addOrSwitchTscNetwork();
-      setStatus("TSC Mainnet added. Wallet switching to TSC; trading remains safely locked pending router verification.", "ok");
-    } catch (e) {
-      setStatus(walletErrorMessage(e), "error");
-    }
   });
 
   $("connect").addEventListener("click", async () => {

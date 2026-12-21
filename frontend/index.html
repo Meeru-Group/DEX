@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#090a12">
-<meta name="description" content="WTMR DEX — non-custodial swaps, pools and liquidity on Numen Mainnet.">
+<meta name="description" content="Multi-Chain DEX — one interface for Numen Mainnet and TSC Mainnet.">
 <meta name="color-scheme" content="dark">
-<title>WTMR DEX — Numen Mainnet</title>
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Multi-Chain DEX — One Interface, Multiple Chains</title>
 <link rel="icon" type="image/png" href="assets/wtmr-dex-logo.png">
 <style>
 :root{
@@ -54,9 +55,7 @@ button:disabled{cursor:not-allowed;opacity:.55;filter:saturate(.5)}
  border-radius:15px;padding:11px 16px;font-weight:800;backdrop-filter:blur(18px);
 }
 .wallet button.connected{background:rgba(73,227,155,.12);border-color:rgba(73,227,155,.28)}
-.network-picker-label{font-size:11px;color:var(--muted);margin-left:4px}
-.network-picker{max-width:160px;border:1px solid var(--line);background:#171a29;color:#fff;border-radius:13px;padding:11px 10px;font:700 12px inherit}
-@media(max-width:760px){.network-picker-label{display:none}.network-picker{max-width:128px;padding:10px 7px}.wallet{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}.network{display:none}}
+
 
 .skip-link{position:absolute;left:12px;top:-60px;z-index:50;padding:10px 14px;background:#fff;color:#090a12;border-radius:10px;font-weight:800}.skip-link:focus{top:10px}
 main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-index:1}
@@ -192,8 +191,8 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <body>
 <a class="skip-link" href="#mainContent">Skip to app</a>
 <nav class="nav">
- <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="WTMR DEX"><span>WTMR DEX</span></div>
- <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><label class="network-picker-label" for="networkSelector">Network</label><select class="network-picker" id="networkSelector" aria-label="Select blockchain network"><option value="32026">Numen Mainnet</option><option value="330844">TSC Mainnet</option></select><button class="ghost" id="addTscNetwork" type="button">Add / Switch TSC</button><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
+ <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="Multi-Chain DEX"><span>Multi-Chain DEX</span></div>
+ <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
 </nav>
 
 <main id="mainContent">
@@ -201,7 +200,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
  <strong>TSC Mainnet detected.</strong> Wallet is connected to TSC. This website is in safe read-only mode for TSC until the deployed TSC Router ABI and on-chain factory/router compatibility are verified. Numen transactions remain available after switching back to Numen Mainnet.
 </div>
 <section class="hero">
- <div class="eyebrow"><span class="dot"></span> NUMEN MAINNET · NON-CUSTODIAL</div>
+ <div class="eyebrow"><span class="dot"></span> MULTI-CHAIN · NON-CUSTODIAL</div>
  <h1>Trade without friction.</h1>
  <p>Swap native NUMN, explore permissionless pools and manage liquidity — with transactions signed directly in your wallet.</p>
  <div class="stats">
@@ -286,7 +285,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 
 <section id="poolsView" class="view">
  <div class="card">
-  <div class="sectionhead"><div><h2 style="margin:0">Pools</h2><div class="small" style="color:#777d90;margin-top:4px">Explore live Numen liquidity · <b id="poolCount">Loading…</b></div></div><button id="refreshPool" class="secondary">↻ Refresh</button></div>
+  <div class="sectionhead"><div><h2 style="margin:0">Pools</h2><div class="small" style="color:#777d90;margin-top:4px">Explore live liquidity on the connected network · <b id="poolCount">Loading…</b></div></div><button id="refreshPool" class="secondary">↻ Refresh</button></div>
   <input id="poolToken" class="input" placeholder="ERC-20 token contract address" autocomplete="off">
   <div id="poolStatus" class="status">Enter a token address to read live on-chain reserves.</div>
   <div id="poolCard" class="hidden">
@@ -335,8 +334,8 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
    <div>
     <div class="card" style="padding:14px">
      <div class="label">Market data</div>
-     <div class="metric"><span>Network</span><strong>Numen Mainnet</strong></div>
-     <div class="metric"><span>Chain ID</span><strong>32026</strong></div>
+     <div class="metric"><span>Network</span><strong>Numen + TSC</strong></div>
+     <div class="metric"><span>Chain ID</span><strong>32026 / 330844</strong></div>
      <div class="metric"><span>Price source</span><strong>On-chain pools</strong></div>
      <div class="metric"><span>Currency</span><strong>NUMN</strong></div>
      <div class="notice">External market price feeds are not used when they do not provide a verified NUMN market price. CoinGecko currently marks NUMN as preview-only, so this DEX shows pool-implied prices instead.</div>
@@ -377,8 +376,8 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 </section>
 
 <div class="footer">
- Numen Mainnet • Chain ID 32026 • Native NUMN interface 0x…0802
- <div class="links"><a id="routerFooter" href="https://explorer.numen-network.org" target="_blank" rel="noopener">Router on Explorer</a><span>•</span><a href="https://numen-network.org/build" target="_blank" rel="noopener">Numen Build</a></div>
+ Multi-Chain DEX • Numen Mainnet + TSC Mainnet 0x…0802
+ <div class="links"><a id="routerFooter" href="https://explorer.numen-network.org" target="_blank" rel="noopener">Router on Explorer</a><span>•</span><a href="https://numen-network.org/build" target="_blank" rel="noopener">Network Information</a></div>
 </div>
 </main>
 
