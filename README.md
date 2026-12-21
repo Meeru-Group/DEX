@@ -53,3 +53,12 @@ The Solidity source in this package was reviewed and corrected for the router/so
 **Important:** these fixes produce a NEW router source. They do not change any already-deployed contract. Deploy only after compiling and testing on Numen. Do not replace a frontend router address with an address that has not been verified from the actual deployment receipt and constructor-state reads.
 
 Numen Mainnet: Chain ID 32026, RPC `https://rpc.numen-network.org`, native NUMN ERC-20 interface `0x0000000000000000000000000000000000000802`.
+
+
+## TSC Mainnet (staged, not enabled)
+
+TSC Mainnet metadata and deployed contract addresses are stored separately in `DEPLOYMENT-TSC.json` and `frontend/tsc-chain-config.example.js`. The TSC Hardhat network is available as `--network tsc`; set `TSC_RPC` and `TSC_DEPLOYER_PRIVATE_KEY` explicitly. The current browser app remains Numen-only until the TSC router ABI and on-chain state are verified.
+
+## Validation and production status
+
+Run `npm run check` for static frontend checks. See `PRODUCTION-READINESS.md` for verified checks and remaining launch blockers. In particular, the source tree contains conflicting Numen router addresses; resolve that against the official deployment receipt and on-chain constructor state before production use. Static checks are not a security audit.
