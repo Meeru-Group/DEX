@@ -70,6 +70,49 @@ const PAIR_ABI = [
 let provider = null;
 let signer = null;
 let user = null;
+let activeNetworkMode = "numen";
+
+function setTscReadOnlyMode(enabled, account = null) {
+  activeNetworkMode = enabled ? "tsc-readonly" : "numen";
+  const txButtons = ["swapAction", "createPool", "addLiquidity", "removeLiquidity"];
+  for (const id of txButtons) {
+    const el = $(id);
+    if (el) el.disabled = enabled;
+  }
+  const notice = $("tscModeNotice");
+  if (notice) notice.classList.toggle("hidden", !enabled);
+  if (enabled) {
+    signer = null;
+    user = account;
+    $("connect").textContent = account ? shortAddr(account) : "TSC Read-only";
+    $("connect").classList.toggle("connected", !!account);
+    $("walletAddress").textContent = account || "Not connected";
+    $("networkBadge").textContent = "TSC Mainnet • 330844";
+    setStatus("TSC Mainnet detected. Trading is locked until the TSC Router ABI and on-chain compatibility checks are completed.", "error");
+  }
+}
+
+async function addOrSwitchTscNetwork() {
+  const eth = await getInjectedProviderAsync();
+  if (!eth?.request) throw new Error("No injected wallet found. Open this website in MetaMask or another EIP-1193 wallet.");
+  const tsc = window.TSC_CHAIN_CONFIG;
+  if (!tsc) throw new Error("TSC network configuration failed to load.");
+  await eth.request({
+    method: "wallet_addEthereumChain",
+    params: [{
+      chainId: "0x" + Number(tsc.chainId).toString(16),
+      chainName: tsc.chainName,
+      nativeCurrency: tsc.nativeCurrency,
+      rpcUrls: [tsc.rpc, tsc.fallbackRpc].filter(Boolean),
+      blockExplorerUrls: [tsc.explorer]
+    }]
+  });
+  await eth.request({
+    method: "wallet_switchEthereumChain",
+    params: [{ chainId: "0x" + Number(tsc.chainId).toString(16) }]
+  });
+  return true;
+}
 let swapMode = "buy";
 let lastQuote = null;
 const recentPairs = new Map();
@@ -264,6 +307,9 @@ function routerReady() {
 }
 
 function requireRouter() {
+  if (activeNetworkMode !== "numen") {
+    throw new Error("Transactions are disabled on TSC until its router ABI and on-chain compatibility are verified.");
+  }
   if (!routerReady()) throw new Error("Native NUMN router is not configured.");
 }
 
@@ -681,6 +727,19 @@ async function connect() {
   provider = new ethers.BrowserProvider(eth, "any");
 
   let network = await provider.getNetwork();
+
+  const tsc = window.TSC_CHAIN_CONFIG;
+  if (tsc && Number(network.chainId) === Number(tsc.chainId)) {
+    let tscAccount = null;
+    try {
+      const accounts = await eth.request({ method: "eth_accounts" });
+      tscAccount = accounts?.[0] || null;
+    } catch {}
+    setTscReadOnlyMode(true, tscAccount);
+    return;
+  }
+
+  setTscReadOnlyMode(false);
 
   if (Number(network.chainId) !== chainId) {
     try {
@@ -1885,6 +1944,15 @@ async function init() {
 
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", () => setSwapMode(b.dataset.mode));
+  });
+
+  $("addTscNetwork")?.addEventListener("click", async () => {
+    try {
+      await addOrSwitchTscNetwork();
+      setStatus("TSC Mainnet added. Wallet switching to TSC; trading remains safely locked pending router verification.", "ok");
+    } catch (e) {
+      setStatus(walletErrorMessage(e), "error");
+    }
   });
 
   $("connect").addEventListener("click", async () => {

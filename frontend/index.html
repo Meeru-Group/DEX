@@ -170,6 +170,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 .candle-title{display:grid;gap:3px}.candle-title span{font-size:10px;color:var(--muted)}
 .candle-ranges{display:flex;gap:5px}.candle-range{border:1px solid var(--line);background:rgba(255,255,255,.045);color:var(--muted);border-radius:9px;padding:6px 9px;font-size:10px;font-weight:850}.candle-range.active{background:rgba(139,124,255,.18);color:#fff;border-color:rgba(139,124,255,.35)}
 .price-note{color:var(--muted);font-size:11px;line-height:1.5;margin-top:10px}
+@media(max-width:800px){.wallet{display:flex;gap:6px;align-items:center}.wallet .network{display:none}.wallet .ghost{padding:9px 10px;font-size:11px}}
 @media(max-width:800px){.price-grid{grid-template-columns:1fr}}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.side-card{margin:0}}
 @media(max-width:650px){
@@ -188,10 +189,13 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <a class="skip-link" href="#mainContent">Skip to app</a>
 <nav class="nav">
  <div class="brand"><img class="brand-logo" src="assets/wtmr-dex-logo.png" alt="WTMR DEX"><span>WTMR DEX</span></div>
- <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
+ <div class="wallet"><span class="network" id="networkBadge">Numen Mainnet • 32026</span><a class="ghost" href="tsc.html" style="text-decoration:none">Open TSC DEX</a><button class="ghost" id="addTscNetwork" type="button">Add TSC</button><button id="connect" type="button" aria-label="Connect wallet">Connect Wallet</button></div>
 </nav>
 
 <main id="mainContent">
+<div id="tscModeNotice" class="notice hidden" role="status" aria-live="polite">
+ <strong>TSC Mainnet detected.</strong> Wallet is connected to TSC. This website is in safe read-only mode for TSC until the deployed TSC Router ABI and on-chain factory/router compatibility are verified. Numen transactions remain available after switching back to Numen Mainnet.
+</div>
 <section class="hero">
  <div class="eyebrow"><span class="dot"></span> NUMEN MAINNET · NON-CUSTODIAL</div>
  <h1>Trade without friction.</h1>
@@ -376,6 +380,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 
 <script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
 <script src="config.js"></script>
+<script src="tsc-chain-config.example.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
