@@ -1435,23 +1435,39 @@ function setSwapMode(mode) {
   quoteSwap();
 }
 
-// Read-only probes of the two native transfers the router makes during a buy.
-// They run from the user's wallet, so a pass does not prove the router can do it.
-async function diagnoseNumenBuy(pair, net, fee) {
-  const probe = async (label, tx) => {
-    try {
-      await provider.call({ from: user, ...tx });
-      return `${label}: OK`;
-    } catch (e) {
-      return `${label}: FAILED (${e?.shortMessage || e?.message || e})`;
-    }
+// Read-only checks run when a native buy fails preflight. Raw RPC text is kept
+// on purpose, so this report must not be passed through cleanRpcError().
+async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
+  const why = (e) => String(e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 100);
+  const lines = [];
+  const check = async (label, run) => {
+    try { lines.push(`${label}: ${await run()}`); }
+    catch (e) { lines.push(`${label}: FAILED - ${why(e)}`); }
   };
-  const results = [await probe("NUMN value transfer to pair", { to: pair, value: net })];
+  const call = async (tx, via = provider) => { await via.call({ from: user, ...tx }); return "OK"; };
+  const codeSize = async (address) => `${((await provider.getCode(address)).length - 2) / 2} bytes`;
+  const swapData = (minOut) => new ethers.Interface(ROUTER_ABI).encodeFunctionData("swapExactNUMNForTokens", [minOut, token, user, expiry]);
+
+  await check("1 router code", () => codeSize(nativeRouter));
+  await check("2 pair code", () => codeSize(pair));
+  await check("3 reserves vs balances", async () => {
+    const p = new ethers.Contract(pair, PAIR_ABI, provider);
+    const [t0, reserves, nativeBal, tokenBal] = await Promise.all([
+      p.token0(), p.getReserves(),
+      new ethers.Contract(nativeNUMN, ERC20_ABI, provider).balanceOf(pair),
+      new ethers.Contract(token, ERC20_ABI, provider).balanceOf(pair)
+    ]);
+    const nativeIs0 = t0.toLowerCase() === nativeNUMN.toLowerCase();
+    return `NUMN ${reserves[nativeIs0 ? 0 : 1]}/${nativeBal}, token ${reserves[nativeIs0 ? 1 : 0]}/${tokenBal}`;
+  });
+  await check("4 send NUMN to pair", () => call({ to: pair, value: net }));
   if (fee > 0n) {
     const data = new ethers.Interface(NATIVE_ERC20_ABI).encodeFunctionData("transfer", [feeRecipient, fee]);
-    results.push(await probe("0x0802 fee transfer", { to: nativeNUMN, data }));
+    await check("5 fee transfer 0x0802", () => call({ to: nativeNUMN, data }));
   }
-  return results.join("; ");
+  await check("6 swap, min=0", () => call({ to: nativeRouter, value: raw, data: swapData(0n) }));
+  await check("7 swap, public RPC", () => call({ to: nativeRouter, value: raw, data: swapData(min) }, new ethers.JsonRpcProvider(rpc)));
+  return lines.join("\n");
 }
 
 async function executeSwap() {
@@ -1566,8 +1582,11 @@ async function executeSwap() {
           { value: raw }
         );
       } catch (error) {
-        const report = await diagnoseNumenBuy(pair, net, fee);
-        throw new Error(`${error.message} Diagnosis: ${report}`);
+        setStatus("Swap preflight failed. Running checks…");
+        const report = await diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry });
+        // Set directly: cleanRpcError() would replace the whole report.
+        setStatus(`Swap preflight failed.\n${report}`, "error");
+        return;
       }
 
       setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${amount} NUMN swap in your wallet…`);
