@@ -10,7 +10,7 @@ const MANIFEST_PATH = path.join(__dirname, "..", "DEPLOYMENT-NATIVE-WNUMN-ROUTER
 const CONFIG_PATH = path.join(__dirname, "..", "frontend", "config.js");
 const RECEIPT_TIMEOUT_MS = Number(process.env.DEPLOYMENT_TIMEOUT_MS || 15 * 60 * 1000);
 const POLL_MS = 5000;
-const ROUTER_VERSION = "native-router-v2";
+const ROUTER_VERSION = "native-router-v3";
 
 function sameAddress(a, b) {
   return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
