@@ -1467,6 +1467,28 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   }
   await check("6 swap, min=0", () => call({ to: nativeRouter, value: raw, data: swapData(0n) }));
   await check("7 swap, public RPC", () => call({ to: nativeRouter, value: raw, data: swapData(min) }, new ethers.JsonRpcProvider(rpc)));
+  // Zero-value empty call: fails when the pair has no receive() or fallback().
+  await check("8 empty call to pair", () => call({ to: pair, value: 0n }));
+  return lines.join("\n");
+}
+
+// Read-only checks for a failed approval. Nothing here sends a transaction.
+async function diagnoseApproval(token, raw) {
+  const why = (e) => String(e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 120);
+  const lines = [];
+  const check = async (label, run) => {
+    try { lines.push(`${label}: ${await run()}`); }
+    catch (e) { lines.push(`${label}: FAILED - ${why(e)}`); }
+  };
+  const publicRpc = new ethers.JsonRpcProvider(rpc);
+  const data = new ethers.Interface(ERC20_ABI).encodeFunctionData("approve", [nativeRouter, raw]);
+  const tx = { from: user, to: token, data };
+  await check("A NUMN balance", async () => ethers.formatEther(await provider.getBalance(user)));
+  await check("B token code", async () => `${((await provider.getCode(token)).length - 2) / 2} bytes`);
+  await check("C current allowance", async () => String(await new ethers.Contract(token, ERC20_ABI, provider).allowance(user, nativeRouter)));
+  await check("D approve, wallet RPC", async () => { await provider.call(tx); return "OK"; });
+  await check("E approve, public RPC", async () => { await publicRpc.call(tx); return "OK"; });
+  await check("F approve gas, public RPC", async () => String(await publicRpc.estimateGas(tx)));
   return lines.join("\n");
 }
 
@@ -1618,6 +1640,7 @@ async function executeSwap() {
       const min = minAfterSlippage(out);
       if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
+      try {
       step = "token approval";
       let allowance = await tokenC.allowance(user, nativeRouter);
       if (allowance < raw) {
@@ -1632,6 +1655,14 @@ async function executeSwap() {
         }
         allowance = await tokenC.allowance(user, nativeRouter);
         if (allowance < raw) throw new Error("Approval confirmed but router allowance is still insufficient.");
+      }
+      } catch (error) {
+        if (error?.code === 4001 || error?.code === "ACTION_REJECTED") throw error;
+        setStatus("Token approval failed. Running checks…");
+        const report = await diagnoseApproval(token, raw);
+        // Set directly: cleanRpcError() would replace the whole report.
+        setStatus(`Token approval failed.\n${report}`, "error");
+        return;
       }
 
       step = "swap preflight";
