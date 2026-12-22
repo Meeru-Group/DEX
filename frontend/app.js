@@ -681,23 +681,6 @@ function renderPriceRows(rows) {
   });
 }
 
-function renderSelectedPrice(rows) {
-  const select = $("priceToken");
-  const selected = select?.value;
-  const row = rows.find(r => r.token.toLowerCase() === String(selected || "").toLowerCase()) || rows[0];
-  if (!row) {
-    $("selectedPrice").textContent = "—";
-    $("selectedPriceMeta").textContent = "No Native NUMN pools available";
-    renderPriceChart([], "Token");
-    return;
-  }
-
-  if (select && select.value !== row.token) select.value = row.token;
-  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8, row.nativeSymbol || "NUMN");
-  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain · ${row.nativeSymbol || "NUMN"}`;
-  renderPriceChart(loadPriceHistory(`${row.network || "numen"}:${row.token}`), row.symbol);
-}
-
 async function refreshCoinGeckoReferencePrices() {
   const numenEl = $("cgNumenPrice");
   const ttcoinEl = $("cgTtcoinPrice");
@@ -1163,7 +1146,8 @@ async function renderTscPoolList() {
   const rows = [];
   for (let i = 0; i < Math.min(total, 50); i++) {
     const pairAddress = await f.allPairs(i);
-    const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, provider);
+    // TSC reads must never use the global wallet provider; it may still be on Numen.
+    const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, readProvider);
     try {
       const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
       const wtc = tscConfig().contracts.wrappedTC.toLowerCase();
@@ -1573,30 +1557,41 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
 // Step-by-step probes of a native sell. pair.swap() sends NUMN out before it
 // checks the input, so "INSUFFICIENT_INPUT_AMOUNT" means that transfer worked.
 async function diagnoseNumenSell({ token, pair, received }) {
+  // Each eth_call is an isolated simulation. A transferFrom eth_call cannot
+  // leave state behind for a later pair.swap eth_call, so NO_INPUT from a
+  // separate swap probe is expected and is NOT evidence of the live router bug.
   const reader = new ethers.JsonRpcProvider(rpc);
-  const abi = new ethers.Interface([
-    "function swap(uint256,uint256,address)", "function token0() view returns(address)",
-    "function transfer(address,uint256) returns(bool)", "function transferFrom(address,address,uint256) returns(bool)"
-  ]);
-  const why = (e) => String(e?.reason || e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 90);
   const lines = [];
-  const check = async (label, from, to, name, args) => {
-    try {
-      await reader.call({ from, to, data: abi.encodeFunctionData(name, args) });
-      lines.push(`${label}: OK`);
-    } catch (e) { lines.push(`${label}: ${why(e)}`); }
-  };
+  const why = (e) => String(e?.reason || e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 140);
   try {
-    const token0 = abi.decodeFunctionResult("token0", await reader.call({ to: pair, data: abi.encodeFunctionData("token0") }))[0];
-    const nativeFirst = token0.toLowerCase() === nativeNUMN.toLowerCase();
-    const out = nativeFirst ? [1n, 0n] : [0n, 1n];
-    await check("S1 token to pair", nativeRouter, token, "transferFrom", [user, pair, received]);
-    await check("S2 pair.swap to router", user, pair, "swap", [...out, nativeRouter]);
-    await check("S3 pair.swap to you", user, pair, "swap", [...out, user]);
-    await check("S4 0x0802 pair to router", pair, nativeNUMN, "transfer", [nativeRouter, 1n]);
-    await check("S5 0x0802 pair to you", pair, nativeNUMN, "transfer", [user, 1n]);
-  } catch (e) { lines.push(`Checks stopped: ${why(e)}`); }
-  return lines.join("\n");
+    const pairCode = await reader.getCode(pair);
+    if (!pairCode || pairCode === "0x") throw new Error("Pair has no deployed bytecode on the selected Numen RPC.");
+    const pairContract = new ethers.Contract(pair, PAIR_ABI, reader);
+    const [token0, token1, reserves, tokenBalance, nativeBalance, allowance] = await Promise.all([
+      pairContract.token0(),
+      pairContract.token1(),
+      pairContract.getReserves(),
+      new ethers.Contract(token, ERC20_ABI, reader).balanceOf(pair),
+      new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, reader).balanceOf(pair),
+      new ethers.Contract(token, ERC20_ABI, reader).allowance(user, nativeRouter)
+    ]);
+    const nativeIs0 = token0.toLowerCase() === nativeNUMN.toLowerCase();
+    const reserveNative = nativeIs0 ? reserves[0] : reserves[1];
+    const reserveToken = nativeIs0 ? reserves[1] : reserves[0];
+    const actualToken = nativeIs0 ? tokenBalance : tokenBalance;
+    const actualNative = nativeBalance;
+    lines.push(`Pair code: ${(pairCode.length - 2) / 2} bytes`);
+    lines.push(`Pair tokens: ${shortAddr(token0)} / ${shortAddr(token1)}`);
+    lines.push(`Native reserve/balance: ${reserveNative}/${actualNative}`);
+    lines.push(`Token reserve/balance: ${reserveToken}/${actualToken}`);
+    lines.push(`Wallet→router allowance: ${allowance}`);
+    lines.push(`Requested token input: ${received}`);
+    lines.push("Note: isolated eth_call probes do not share state; standalone pair.swap commonly returns NO_INPUT even when the router's sequential transfer→swap path may work.");
+    lines.push("The authoritative test is router.swapExactTokensForNUMN.staticCall with the real arguments on the same Numen RPC.");
+  } catch (e) {
+    lines.push(`Read-only pair diagnosis failed: ${why(e)}`);
+  }
+  return lines.join("\\n");
 }
 
 // Read-only checks for a failed approval. Nothing here sends a transaction.
@@ -2408,7 +2403,7 @@ async function loadLiquidityInfo() {
         $("pairForRemove").textContent = "—";
         return;
       }
-      const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, provider);
+      const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, tscReadProvider());
       const lp = await pair.balanceOf(user);
       $("lpBalance").textContent = `${fmt(ethers.formatEther(lp), 6)} TLP`;
       $("pairForRemove").textContent = shortAddr(p.pair);
