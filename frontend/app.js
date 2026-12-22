@@ -1747,10 +1747,24 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   if (!user) throw new Error("Connect the wallet before gas estimation.");
   const simulationTx = { ...populated, from: user };
 
-  // Exact on-chain simulation. If this reverts, do not ask the wallet to sign.
-  await provider.call(simulationTx);
+  // Exact on-chain simulation. Keep call and estimate failures distinct: some
+  // RPC implementations expose different errors for eth_call and eth_estimateGas.
+  try {
+    await provider.call(simulationTx);
+  } catch (error) {
+    const detail = cleanRpcError(error);
+    const data = extractRevertData(error);
+    throw new Error(`Numen preflight eth_call failed for ${method}. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""}`);
+  }
 
-  let estimated = await provider.estimateGas(simulationTx);
+  let estimated;
+  try {
+    estimated = await provider.estimateGas(simulationTx);
+  } catch (error) {
+    const detail = cleanRpcError(error);
+    const data = extractRevertData(error);
+    throw new Error(`Numen gas estimation eth_estimateGas failed for ${method}. The call simulation passed, but the RPC could not estimate gas. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""}`);
+  }
   let latest = null;
   try { latest = await provider.getBlock("latest"); } catch {}
   const blockGasLimit = latest?.gasLimit ? BigInt(latest.gasLimit) : null;
