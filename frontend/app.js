@@ -1521,6 +1521,7 @@ async function executeSwap() {
   }
   try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
 
+  let step = "router check";
   try {
     requireRouter();
     if (!signer) await connect();
@@ -1531,6 +1532,7 @@ async function executeSwap() {
       throw new Error("Enter a valid token address and amount greater than 0.");
     }
 
+    step = "token details read";
     const m = await tokenMeta(token);
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
     const expiry = deadline();
@@ -1538,19 +1540,23 @@ async function executeSwap() {
     if (swapMode === "buy") {
       const raw = ethers.parseEther(amount);
       if (raw <= 0n) throw new Error("NUMN amount must be greater than 0.");
+      step = "NUMN balance read";
       const balance = await provider.getBalance(user);
       if (balance < raw) throw new Error(`Insufficient NUMN balance. Need ${ethers.formatEther(raw)} NUMN, have ${ethers.formatEther(balance)} NUMN.`);
 
+      step = "pool lookup";
       const pair = await getLivePair(token);
       if (pair === ethers.ZeroAddress) throw new Error("No NUMN/token pool exists yet. Add liquidity first.");
 
       const fee = feeFromAmount(raw);
       const net = raw - fee;
       if (net <= 0n) throw new Error("Swap amount is too small after platform fee.");
+      step = "price quote";
       const out = await router.quote(net, nativeNUMN, token);
       const min = minAfterSlippage(out);
       if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
+      step = "swap preflight";
       let gasLimit;
       try {
         gasLimit = await realSafeGasLimit(
@@ -1565,6 +1571,7 @@ async function executeSwap() {
       }
 
       setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${amount} NUMN swap in your wallet…`);
+      step = "wallet transaction";
       const tx = await router.swapExactNUMNForTokens(
         min, token, user, expiry, { value: raw, gasLimit }
       );
@@ -1575,9 +1582,11 @@ async function executeSwap() {
       const raw = ethers.parseUnits(amount, m.dec);
       if (raw <= 0n) throw new Error(`${m.symbol} amount must be greater than 0.`);
       const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
+      step = "token balance read";
       const tokenBalance = await tokenC.balanceOf(user);
       if (tokenBalance < raw) throw new Error(`Insufficient ${m.symbol} balance. Need ${ethers.formatUnits(raw, m.dec)} ${m.symbol}, have ${ethers.formatUnits(tokenBalance, m.dec)} ${m.symbol}.`);
 
+      step = "pool lookup";
       const pair = await getLivePair(token);
       if (pair === ethers.ZeroAddress) throw new Error("No NUMN/token pool exists yet. Add liquidity first.");
 
@@ -1585,10 +1594,12 @@ async function executeSwap() {
       const net = raw - fee;
       if (net <= 0n) throw new Error("Swap amount is too small after platform fee.");
       const routerRead = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+      step = "price quote";
       const out = await routerRead.quote(net, token, nativeNUMN);
       const min = minAfterSlippage(out);
       if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
+      step = "token approval";
       let allowance = await tokenC.allowance(user, nativeRouter);
       if (allowance < raw) {
         // Simulate approval before broadcasting it. Approval failures should not
@@ -1604,6 +1615,7 @@ async function executeSwap() {
         if (allowance < raw) throw new Error("Approval confirmed but router allowance is still insufficient.");
       }
 
+      step = "swap preflight";
       const gasLimit = await realSafeGasLimit(
         router,
         "swapExactTokensForNUMN",
@@ -1611,6 +1623,7 @@ async function executeSwap() {
       );
 
       setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${m.symbol} → NUMN swap in your wallet…`);
+      step = "wallet transaction";
       const tx = await router.swapExactTokensForNUMN(
         raw, min, token, user, expiry, { gasLimit }
       );
@@ -1625,7 +1638,7 @@ async function executeSwap() {
     await renderPool(token);
     await quoteSwap();
   } catch (e) {
-    setStatus(cleanRpcError(e), "error");
+    setStatus(`Failed at ${step}: ${cleanRpcError(e)}`, "error");
   }
 }
 
