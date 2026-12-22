@@ -75,7 +75,7 @@ let activeNetworkMode = "numen";
 let tscDeploymentVerified = false;
 let tscVerifyReason = "";
 function setTscReadOnlyMode(enabled, account = null) {
-  activeNetworkMode = enabled ? (tscDeploymentVerified ? "tsc" : "tsc-readonly") : "numen";
+  activeNetworkMode = enabled ? "tsc" : "numen";
   const liquidityButtons = ["createPool", "addLiquidity", "removeLiquidity"];
   for (const id of liquidityButtons) {
     const el = $(id);
@@ -698,8 +698,37 @@ function renderSelectedPrice(rows) {
   renderPriceChart(loadPriceHistory(`${row.network || "numen"}:${row.token}`), row.symbol);
 }
 
+async function refreshCoinGeckoReferencePrices() {
+  const numenEl = $("cgNumenPrice");
+  const ttcoinEl = $("cgTtcoinPrice");
+  const statusEl = $("cgPriceStatus");
+  if (!numenEl || !ttcoinEl) return;
+  try {
+    const url = "https://api.coingecko.com/api/v3/simple/price?ids=numen,ttcoin&vs_currencies=inr,usd&include_last_updated_at=true";
+    const response = await fetch(url, { headers: { accept: "application/json" }, cache: "no-store" });
+    if (!response.ok) throw new Error(`CoinGecko HTTP ${response.status}`);
+    const data = await response.json();
+    const format = (coin) => {
+      const p = data?.[coin];
+      if (!p || (p.inr == null && p.usd == null)) return "Not listed";
+      const inr = p.inr == null ? "—" : `₹${Number(p.inr).toLocaleString("en-IN", { maximumFractionDigits: 6 })}`;
+      const usd = p.usd == null ? "—" : `$${Number(p.usd).toLocaleString("en-US", { maximumFractionDigits: 8 })}`;
+      return `${inr} · ${usd}`;
+    };
+    numenEl.textContent = format("numen");
+    ttcoinEl.textContent = format("ttcoin");
+    const updated = Math.max(Number(data?.numen?.last_updated_at || 0), Number(data?.ttcoin?.last_updated_at || 0));
+    statusEl.textContent = updated ? `CoinGecko response · updated ${new Date(updated * 1000).toLocaleString()}` : "CoinGecko response received. Missing assets are shown as Not listed.";
+  } catch (error) {
+    numenEl.textContent = "Unavailable";
+    ttcoinEl.textContent = "Unavailable";
+    statusEl.textContent = `CoinGecko reference unavailable: ${cleanRpcError(error)}. On-chain pool prices remain separate.`;
+  }
+}
+
 async function refreshPriceDashboard(network = priceNetwork) {
   priceNetwork = network;
+  refreshCoinGeckoReferencePrices();
   const status = $("priceStatus");
   if (status) status.textContent = `Reading live ${network === "tsc" ? "TC" : "NUMN"} pool prices…`;
   try {
@@ -903,11 +932,17 @@ function tscExplorerTx(hash) {
 function tscExplorerAddress(address) {
   return `${tscConfig().explorer}/address/${address}`;
 }
-function tscRouter(signerOrProvider = provider) {
+// Always use a TSC-chain reader for read-only TSC operations. The global
+// `provider` may still point at Numen when a user browses TSC without switching
+// their wallet; wallet writes continue to use the explicit signer.
+function tscReadProvider() {
+  return pickerProvider("tsc");
+}
+function tscRouter(signerOrProvider = tscReadProvider()) {
   const c = tscConfig();
   return new ethers.Contract(c.contracts.router, TSC_ROUTER_ABI, signerOrProvider);
 }
-function tscFactory(signerOrProvider = provider) {
+function tscFactory(signerOrProvider = tscReadProvider()) {
   const c = tscConfig();
   return new ethers.Contract(c.contracts.factory, TSC_FACTORY_ABI, signerOrProvider);
 }
@@ -980,11 +1015,11 @@ async function assertTscWalletNetwork() {
   }
   if (!signer || !user) throw new Error("Connect your wallet first.");
 }
-async function tscGetPair(token, readProvider = provider) {
+async function tscGetPair(token, readProvider = tscReadProvider()) {
   const c = tscConfig();
   return await tscFactory(readProvider).getPair(c.contracts.wrappedTC, token);
 }
-async function tscReadPool(token, readProvider = provider) {
+async function tscReadPool(token, readProvider = tscReadProvider()) {
   if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
   const pairAddress = await tscGetPair(token, readProvider);
   if (pairAddress === ethers.ZeroAddress) return null;
@@ -1098,7 +1133,7 @@ async function tscRemoveLiquidity() {
   }
   const router = tscRouter(signer);
   const wtc = tscConfig().contracts.wrappedTC;
-  const lpPair = await tscFactory(provider).getPair(wtc, token);
+  const lpPair = await tscFactory(tscReadProvider()).getPair(wtc, token);
   const [minTC, minToken] = await readRemovalMins({ prov: provider, pair: lpPair, pairAbi: TSC_PAIR_ABI, nativeAddress: wtc, tokenAddress: token, lp: lpRaw });
   const args = [token, lpRaw, minTC, minToken, user, deadline()];
   await router.removeLiquidityTC.staticCall(...args);
@@ -1120,8 +1155,10 @@ async function refreshTscLiquidityView(token, blockNumber) {
 }
 async function renderTscPoolList() {
   const list = $("poolList");
-  if (!list || !provider) return;
-  const f = tscFactory(provider);
+  if (!list) return;
+  const readProvider = tscReadProvider();
+  list.innerHTML = `<div class="pool-empty">Loading live TSC pools…</div>`;
+  const f = tscFactory(readProvider);
   const total = Number(await f.allPairsLength());
   const rows = [];
   for (let i = 0; i < Math.min(total, 50); i++) {
@@ -1135,7 +1172,7 @@ async function renderTscPoolList() {
       if (!nativeIs0 && !nativeIs1) continue;
       const tokenAddress = nativeIs0 ? t1 : t0;
       const tokenIs0 = t0.toLowerCase() === tokenAddress.toLowerCase();
-      const meta = await tokenMeta(tokenAddress);
+      const meta = await pickerTokenMeta(tokenAddress, readProvider);
       const tcReserve = nativeIs0 ? reserves[0] : reserves[1];
       const tokenReserve = tokenIs0 ? reserves[0] : reserves[1];
       rows.push(`<button class="pool-row" data-token="${tokenAddress}"><span><b>TC / ${escapeHtml(meta.symbol)}</b><small>${shortAddr(pairAddress)}</small></span><span><b>${fmt(ethers.formatEther(tcReserve), 4)} TC</b><small>${fmt(ethers.formatUnits(tokenReserve, meta.dec), 4)} ${escapeHtml(meta.symbol)}</small></span></button>`);
@@ -1309,10 +1346,10 @@ async function renderPoolList() {
 }
 
 async function refreshPoolOverview() {
-  if (!provider) return;
   try {
     if (activeNetworkMode === "tsc") {
-      const total = await tscFactory(provider).allPairsLength();
+      const readProvider = tscReadProvider();
+      const total = await tscFactory(readProvider).allPairsLength();
       $("poolCount").textContent = `${total.toString()} TSC pool${total === 1n ? "" : "s"}`;
       await renderTscPoolList();
       return;
@@ -1324,12 +1361,14 @@ async function refreshPoolOverview() {
     await renderPoolList();
   } catch (e) {
     const el = $("poolCount");
-    if (el) el.textContent = "Pool data unavailable";
+    const networkLabel = activeNetworkMode === "tsc" ? "TSC" : "Numen";
+    if (el) el.textContent = `${networkLabel} pool data unavailable: ${String(e?.shortMessage || e?.message || e).slice(0, 120)}`;
+    console.warn(`${networkLabel} pool discovery failed:`, e);
   }
 }
 
 async function renderPool(token) {
-  if (activeNetworkMode === "tsc" && provider && ethers.isAddress(token)) {
+  if (activeNetworkMode === "tsc" && ethers.isAddress(token)) {
     try {
       const p = await tscReadPool(token);
       if (!p) {
@@ -1590,7 +1629,7 @@ async function executeSwap() {
       const cfg = tscConfig();
       const meta = await tokenMeta(token);
       const router = tscRouter(signer);
-      const routerRead = tscRouter(provider);
+      const routerRead = tscRouter(tscReadProvider());
       const expiry = deadline();
       if (swapMode === "buy") {
         const raw = ethers.parseEther(amount);
@@ -2733,6 +2772,9 @@ async function selectDexNetwork(network) {
   }
   await loadTokenPicker(network);
   await quoteSwap();
+  if (document.querySelector("#poolsView")?.classList.contains("active")) await refreshPoolOverview();
+  if (document.querySelector("#liqView")?.classList.contains("active")) await loadLiquidityInfo();
+  if (document.querySelector("#pricesView")?.classList.contains("active")) await refreshPriceDashboard(network);
 }
 
 async function probeRpcHealth() {

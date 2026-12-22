@@ -373,9 +373,13 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
      <div class="label">Market data</div>
      <div class="metric"><span>Network</span><strong>Numen + TSC</strong></div>
      <div class="metric"><span>Chain ID</span><strong>32026 / 330844</strong></div>
-     <div class="metric"><span>Price source</span><strong>On-chain pools</strong></div>
+     <div class="metric"><span>Price source</span><strong>On-chain pools + CoinGecko</strong></div>
      <div class="metric"><span>Currency</span><strong id="priceNativeCurrency">NUMN / TC</strong></div>
-     <div class="notice">Prices are read directly from verified on-chain liquidity pools. USD prices are not shown unless a reliable external market or oracle feed is available.</div>
+     <div class="label" style="margin-top:12px">CoinGecko reference prices</div>
+     <div class="metric"><span>NUMN</span><strong id="cgNumenPrice">Loading…</strong></div>
+     <div class="metric"><span>TTcoin (TC)</span><strong id="cgTtcoinPrice">Loading…</strong></div>
+     <div class="small" id="cgPriceStatus" style="margin-top:6px;color:#777d90">External reference data; coin IDs must be listed by CoinGecko.</div>
+     <div class="notice">On-chain pool prices are the DEX execution reference. CoinGecko prices are external market references and may be unavailable or stale; they do not determine swap output.</div>
     </div>
    </div>
   </div>
