@@ -685,7 +685,7 @@ async function refreshPriceDashboard(network = priceNetwork) {
   }
 }
 
-async function connect() {
+async function connect({ askPermission = false } = {}) {
   if (typeof ethers === "undefined") {
     throw new Error("Wallet library failed to load. Check network access to the ethers script, then refresh.");
   }
@@ -697,6 +697,17 @@ async function connect() {
 
   injectedProvider = eth;
   try {
+    // eth_requestAccounts is silent for an already-authorised site. On a button
+    // click, ask for permission again so the wallet shows its prompt.
+    if (askPermission) {
+      try {
+        await eth.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+      } catch (e) {
+        // Stop on rejection/pending; unsupported wallets fall through.
+        if (e?.code === 4001 || e?.code === -32002) throw e;
+        console.debug("wallet_requestPermissions unavailable:", e);
+      }
+    }
     const accounts = await eth.request({ method: "eth_requestAccounts" });
     if (!Array.isArray(accounts) || !accounts.length || !ethers.isAddress(accounts[0])) {
       throw new Error("Wallet did not return an account. Unlock the wallet and approve this site.");
@@ -1424,6 +1435,25 @@ function setSwapMode(mode) {
   quoteSwap();
 }
 
+// Read-only probes of the two native transfers the router makes during a buy.
+// They run from the user's wallet, so a pass does not prove the router can do it.
+async function diagnoseNumenBuy(pair, net, fee) {
+  const probe = async (label, tx) => {
+    try {
+      await provider.call({ from: user, ...tx });
+      return `${label}: OK`;
+    } catch (e) {
+      return `${label}: FAILED (${e?.shortMessage || e?.message || e})`;
+    }
+  };
+  const results = [await probe("NUMN value transfer to pair", { to: pair, value: net })];
+  if (fee > 0n) {
+    const data = new ethers.Interface(NATIVE_ERC20_ABI).encodeFunctionData("transfer", [feeRecipient, fee]);
+    results.push(await probe("0x0802 fee transfer", { to: nativeNUMN, data }));
+  }
+  return results.join("; ");
+}
+
 async function executeSwap() {
   if (tokenPickerState.selectedTokenNetwork === "tsc") {
     try {
@@ -1521,12 +1551,18 @@ async function executeSwap() {
       const min = minAfterSlippage(out);
       if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
-      const gasLimit = await realSafeGasLimit(
-        router,
-        "swapExactNUMNForTokens",
-        [min, token, user, expiry],
-        { value: raw }
-      );
+      let gasLimit;
+      try {
+        gasLimit = await realSafeGasLimit(
+          router,
+          "swapExactNUMNForTokens",
+          [min, token, user, expiry],
+          { value: raw }
+        );
+      } catch (error) {
+        const report = await diagnoseNumenBuy(pair, net, fee);
+        throw new Error(`${error.message} Diagnosis: ${report}`);
+      }
 
       setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${amount} NUMN swap in your wallet…`);
       const tx = await router.swapExactNUMNForTokens(
@@ -2664,7 +2700,7 @@ async function init() {
   });
 
   $("connect").addEventListener("click", async () => {
-    try { await connect(); } catch (e) { setStatus(e.shortMessage || e.message, "error"); }
+    try { await connect({ askPermission: true }); } catch (e) { setStatus(e.shortMessage || e.message, "error"); }
   });
 
   $("openTokenPicker").addEventListener("click", openTokenPicker);
