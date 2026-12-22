@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DEX diagnose (read-only)</title>
+<style>body{font-family:sans-serif;margin:12px}input,button{font-size:16px;padding:10px;margin:4px 0;width:100%;box-sizing:border-box}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}</style>
+</head>
+<body>
+<h3>DEX diagnose: read-only, sends no transaction</h3>
+<input id="who" placeholder="Wallet address 0x...">
+<input id="numenToken" placeholder="Numen token (blank = first pool)">
+<input id="tscToken" placeholder="TSC token (blank = first pool)">
+<button id="connect">Use connected wallet</button>
+<button id="run">Run checks</button>
+<button id="copy">Copy report</button>
+<pre id="out"></pre>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="tsc-chain-config.example.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (s) => { $("out").textContent += s + "\n"; };
+const why = (e) => {
+  const inner = e?.info?.error || e?.error || {};
+  return `${inner.message || e?.shortMessage || e?.message || e}${inner.data ? " data=" + String(inner.data).slice(0, 138) : ""}`.slice(0, 220);
+};
+async function step(label, run) {
+  try { const r = await run(); log(`${label}: ${r}`); return r; }
+  catch (e) { log(`${label}: FAILED - ${why(e)}`); return null; }
+}
+const ABI = new ethers.Interface([
+  "function allPairsLength() view returns(uint256)", "function allPairs(uint256) view returns(address)",
+  "function token0() view returns(address)", "function token1() view returns(address)",
+  "function getReserves() view returns(uint112,uint112,uint32)",
+  "function balanceOf(address) view returns(uint256)", "function allowance(address,address) view returns(uint256)",
+  "function decimals() view returns(uint8)", "function symbol() view returns(string)",
+  "function approve(address,uint256) returns(bool)", "function transfer(address,uint256) returns(bool)",
+  "function transferFrom(address,address,uint256) returns(bool)",
+  "function quote(uint256,address,address) view returns(uint256)", "function mint(address) returns(uint256)",
+  "function swap(uint256,uint256,address)", "function deposit() payable", "function withdraw(uint256)",
+  "function swapExactNUMNForTokens(uint256,address,address,uint256) payable returns(uint256)",
+  "function swapExactTokensForNUMN(uint256,uint256,address,address,uint256) returns(uint256)",
+  "function swapExactTCForTokens(uint256,address,address,uint256) payable returns(uint256)",
+  "function swapExactTokensForTC(uint256,uint256,address,address,uint256) returns(uint256)"
+]);
+const read = async (p, to, name, args = []) => ABI.decodeFunctionResult(name, await p.call({ to, data: ABI.encodeFunctionData(name, args) }))[0];
+
+// Runs eth_call, then asks the node which inner call failed.
+async function simulate(p, names, label, from, to, data, value = 0n) {
+  const tx = { from, to, data, value: ethers.toQuantity(value) };
+  try { await p.send("eth_call", [tx, "latest"]); log(`${label}: OK`); return; }
+  catch (e) { log(`${label}: FAILED - ${why(e)}`); }
+  try {
+    const trace = await p.send("debug_traceCall", [tx, "latest", { tracer: "callTracer" }]);
+    const name = (a) => names[String(a).toLowerCase()] || String(a).slice(0, 10);
+    const walk = (f, depth) => {
+      const fn = f.input && f.input.length >= 10 ? (ABI.getFunction(f.input.slice(0, 10))?.name || f.input.slice(0, 10)) : "(plain)";
+      const failed = f.error ? `  <-- ${f.error} ${f.revertReason || ""} ${f.output && f.output !== "0x" ? f.output.slice(0, 74) : ""}` : "";
+      log(`${"  ".repeat(depth)}${f.type} ${name(f.from)} -> ${name(f.to)} ${fn} value=${f.value ? BigInt(f.value) : 0}${failed}`);
+      (f.calls || []).forEach(c => walk(c, depth + 1));
+    };
+    walk(trace, 1);
+  } catch (e) { log(`  trace unavailable: ${why(e)}`); }
+}
+
+async function findToken(p, factory, native, typed) {
+  if (ethers.isAddress(typed)) return typed;
+  const total = Number(await read(p, factory, "allPairsLength"));
+  for (let i = total - 1; i >= 0 && i >= total - 30; i--) {
+    const pair = await read(p, factory, "allPairs", [i]);
+    const [t0, t1] = [await read(p, pair, "token0"), await read(p, pair, "token1")];
+    const other = t0.toLowerCase() === native.toLowerCase() ? t1 : t1.toLowerCase() === native.toLowerCase() ? t0 : null;
+    if (other && await read(p, pair, "balanceOf", ["0x0000000000000000000000000000000000000001"]) > 0n) return other;
+  }
+  throw new Error("no pool with liquidity found");
+}
+
+async function chain(c, user) {
+  log(`\n===== ${c.title} =====`);
+  const p = new ethers.JsonRpcProvider(c.rpc);
+  await step("chain id", async () => String((await p.getNetwork()).chainId));
+  const token = await step("token", () => findToken(p, c.factory, c.native, c.typed));
+  if (!token) return;
+  const pair = await step("pair", async () => {
+    const total = Number(await read(p, c.factory, "allPairsLength"));
+    for (let i = total - 1; i >= 0; i--) {
+      const a = await read(p, c.factory, "allPairs", [i]);
+      const set = [await read(p, a, "token0"), await read(p, a, "token1")].map(x => x.toLowerCase());
+      if (set.includes(token.toLowerCase()) && set.includes(c.native.toLowerCase())) return a;
+    }
+    throw new Error("pair not found");
+  });
+  if (!pair) return;
+  const names = { [user.toLowerCase()]: "YOU", [c.router.toLowerCase()]: "ROUTER", [pair.toLowerCase()]: "PAIR", [token.toLowerCase()]: "TOKEN", [c.native.toLowerCase()]: c.nativeName, [c.factory.toLowerCase()]: "FACTORY" };
+  for (const [label, a] of [["router", c.router], ["pair", pair], ["token", token]])
+    await step(`${label} code bytes`, async () => String(((await p.getCode(a)).length - 2) / 2));
+  await step("reserves", async () => ABI.decodeFunctionResult("getReserves", await p.call({ to: pair, data: ABI.encodeFunctionData("getReserves") })).slice(0, 2).join(" / "));
+  await step("pair balances token / native", async () => `${await read(p, token, "balanceOf", [pair])} / ${await read(p, c.native, "balanceOf", [pair])}`);
+  await step(`your ${c.coin}`, async () => ethers.formatEther(await p.getBalance(user)));
+  const dec = await step("token decimals", async () => Number(await read(p, token, "decimals")));
+  if (dec === null) return;
+  const sell = ethers.parseUnits("0.5", dec);
+  const buy = ethers.parseEther("0.01");
+  const expiry = Math.floor(Date.now() / 1000) + 1200;
+  await step("your token balance (raw)", async () => String(await read(p, token, "balanceOf", [user])));
+  const allowance = await step("allowance to router (raw)", async () => String(await read(p, token, "allowance", [user, c.router])));
+  await simulate(p, names, "approve", user, token, ABI.encodeFunctionData("approve", [c.router, sell]));
+  await simulate(p, names, `buy with 0.01 ${c.coin}`, user, c.router, ABI.encodeFunctionData(c.buy, [0, token, user, expiry]), buy);
+  if (allowance !== null && BigInt(allowance) < sell) log("sell: allowance is below 0.5 token, so a sell failure here can be only that");
+  await simulate(p, names, "sell 0.5 token", user, c.router, ABI.encodeFunctionData(c.sell, [sell, 0, token, user, expiry]));
+  if (c.title.startsWith("Numen")) {
+    await simulate(p, names, "plain empty call to pair", user, pair, "0x");
+    await simulate(p, names, "plain NUMN to pair", user, pair, "0x", buy);
+    await simulate(p, names, "0x0802 pair -> router (contract to contract)", pair, c.native, ABI.encodeFunctionData("transfer", [c.router, buy]));
+  }
+}
+
+$("connect").onclick = async () => {
+  try { $("who").value = (await window.ethereum.request({ method: "eth_requestAccounts" }))[0]; }
+  catch (e) { log("wallet: " + why(e)); }
+};
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("out").textContent); $("copy").textContent = "Copied"; }
+  catch { $("copy").textContent = "Copy blocked: long-press the text"; }
+};
+$("run").onclick = async () => {
+  const user = $("who").value.trim();
+  $("out").textContent = "";
+  if (!ethers.isAddress(user)) { log("Enter a wallet address first."); return; }
+  $("run").disabled = true;
+  const t = window.TSC_CHAIN_CONFIG;
+  const chains = [
+    { title: "Numen 32026", rpc: DEX_CONFIG.rpc, factory: DEX_CONFIG.factory, router: DEX_CONFIG.nativeRouter, native: DEX_CONFIG.nativeNUMN, nativeName: "0x0802", coin: "NUMN", buy: "swapExactNUMNForTokens", sell: "swapExactTokensForNUMN", typed: $("numenToken").value.trim() },
+    { title: "TSC 330844", rpc: t.rpc, factory: t.contracts.factory, router: t.contracts.router, native: t.contracts.wrappedTC, nativeName: "WTC", coin: "TC", buy: "swapExactTCForTokens", sell: "swapExactTokensForTC", typed: $("tscToken").value.trim() }
+  ];
+  for (const c of chains) {
+    try { await chain(c, user); } catch (e) { log(`${c.title} stopped: ${why(e)}`); }
+  }
+  log("\n===== end =====");
+  $("run").disabled = false;
+};
+</script>
+</body>
+</html>

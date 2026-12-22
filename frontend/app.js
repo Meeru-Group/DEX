@@ -316,6 +316,38 @@ function minAfterSlippage(amount) {
   return amount * BigInt(10000 - bps) / 10000n;
 }
 
+// What the pair will really credit. mint() uses the smaller side, so any excess
+// on the other side is given to the pool.
+function planLiquidity(native, token, reserveNative, reserveToken, supply) {
+  if (supply === 0n) return { useNative: native, useToken: token, liquidity: 1n };
+  if (reserveNative <= 0n || reserveToken <= 0n) throw new Error("Pool reserves are invalid.");
+  let useNative = native;
+  let useToken = native * reserveToken / reserveNative;
+  if (useToken > token) { useToken = token; useNative = token * reserveNative / reserveToken; }
+  const a = useNative * supply / reserveNative;
+  const b = useToken * supply / reserveToken;
+  // Native amount that matches the whole token amount, rounded up so that the
+  // pair's integer maths does not lose a token unit (matters with 1 decimal).
+  const matchNative = (token * reserveNative + reserveToken - 1n) / reserveToken;
+  return { useNative, useToken, matchNative, liquidity: a < b ? a : b };
+}
+
+async function readLiquidityPlan({ prov, pair, pairAbi, nativeAddress, native, token }) {
+  const c = new ethers.Contract(pair, pairAbi, prov);
+  const [token0, reserves, supply] = await Promise.all([c.token0(), c.getReserves(), c.totalSupply()]);
+  const i = token0.toLowerCase() === nativeAddress.toLowerCase() ? 0 : 1;
+  return planLiquidity(native, token, reserves[i], reserves[1 - i], supply);
+}
+
+// Expected withdrawal for an LP amount (burn() pays pro rata from pair balances).
+async function readRemovalMins({ prov, pair, pairAbi, nativeAddress, tokenAddress, lp }) {
+  const c = new ethers.Contract(pair, pairAbi, prov);
+  const balanceOf = (a) => new ethers.Contract(a, ERC20_ABI, prov).balanceOf(pair);
+  const [supply, balNative, balToken] = await Promise.all([c.totalSupply(), balanceOf(nativeAddress), balanceOf(tokenAddress)]);
+  if (supply <= 0n) throw new Error("Pool has no LP supply.");
+  return [minAfterSlippage(lp * balNative / supply), minAfterSlippage(lp * balToken / supply)];
+}
+
 function feeFromAmount(amount) {
   return amount * BigInt(platformFeeBps) / 10000n;
 }
@@ -1007,7 +1039,8 @@ async function tscAddLiquidity() {
     if (!approvalReceipt || Number(approvalReceipt.status) !== 1) throw new Error("TSC token approval reverted.");
   }
   const expiry = deadline();
-  const args = [token, rawToken, 0n, 0n, 0n, user, expiry];
+  const plan = await readLiquidityPlan({ prov: provider, pair, pairAbi: TSC_PAIR_ABI, nativeAddress: tscConfig().contracts.wrappedTC, native: rawTC, token: rawToken });
+  const args = [token, rawToken, minAfterSlippage(plan.useNative), minAfterSlippage(plan.useToken), minAfterSlippage(plan.liquidity), user, expiry];
   await router.addLiquidityTC.staticCall(...args, { value: rawTC });
   const gasLimit = await realSafeGasLimit(router, "addLiquidityTC", args, { value: rawTC });
   setLiqStatus(`TSC liquidity preflight passed for pair ${shortAddr(pair)}. Confirm TC + ${meta.symbol} deposit in your wallet…`);
@@ -1041,7 +1074,10 @@ async function tscRemoveLiquidity() {
     if (!ar || Number(ar.status) !== 1) throw new Error("TSC LP approval reverted.");
   }
   const router = tscRouter(signer);
-  const args = [token, lpRaw, 0n, 0n, user, deadline()];
+  const wtc = tscConfig().contracts.wrappedTC;
+  const lpPair = await tscFactory(provider).getPair(wtc, token);
+  const [minTC, minToken] = await readRemovalMins({ prov: provider, pair: lpPair, pairAbi: TSC_PAIR_ABI, nativeAddress: wtc, tokenAddress: token, lp: lpRaw });
+  const args = [token, lpRaw, minTC, minToken, user, deadline()];
   await router.removeLiquidityTC.staticCall(...args);
   const gasLimit = await realSafeGasLimit(router, "removeLiquidityTC", args);
   setLiqStatus("TSC removal preflight passed. Confirm LP withdrawal in your wallet…");
@@ -1226,8 +1262,8 @@ async function renderPoolList() {
         : "—";
       rows.push(`
         <button class="pool-row" data-token="${tokenAddress}">
-          <span><b>NUMN / ${symbol}</b><small>${shortAddr(pairAddress)}</small></span>
-          <span><b>${fmt(ethers.formatEther(numNReserve), 4)} NUMN</b><small>${price} NUMN / ${symbol}</small></span>
+          <span><b>NUMN / ${escapeHtml(symbol)}</b><small>${shortAddr(pairAddress)}</small></span>
+          <span><b>${fmt(ethers.formatEther(numNReserve), 4)} NUMN</b><small>${price} NUMN / ${escapeHtml(symbol)}</small></span>
         </button>`);
     }
 
@@ -1765,7 +1801,10 @@ function cleanRpcError(error) {
     String(error);
 
   if (/missing revert data|could not coalesce error/i.test(msg)) {
-    return "The RPC returned no revert reason. The DEX blocked the transaction at preflight. Check the selected chain, router deployment, token address, pool reserves, token balance and approval. Try the other RPC endpoint if the problem persists.";
+    // The wording must not contain the matched phrases, or a second pass would drop the detail.
+    const node = error?.info?.error?.message || error?.error?.message || error?.cause?.message || "";
+    const detail = node && !/missing revert data|could not coalesce/i.test(node) ? ` Node said: ${String(node).slice(0, 160)}` : "";
+    return `The call failed and no reason was returned.${detail}`;
   }
   if (/execution reverted/i.test(msg)) {
     const match = msg.match(/execution reverted(?::\s*([^\n]+))?/i);
@@ -2172,52 +2211,6 @@ async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry
   return { evmNativeUser, nativeUser, nativePair, tokenUser, reserves };
 }
 
-async function addLiquidityDirectNative({ token, pair, rawNumN, rawToken, meta }) {
-  const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, signer);
-  const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
-  const pairC = new ethers.Contract(pair, PAIR_ABI, signer);
-
-  // Preflight the exact three calls before broadcasting. This path is used for
-  // Numen native NUMN pairs because NUMN is exposed as the 0x...0802 ERC-20
-  // precompile; it does not depend on a router payable-value implementation.
-  await native.transfer.staticCall(pair, rawNumN, { from: user });
-  await tokenC.transfer.staticCall(pair, rawToken, { from: user });
-
-  setLiqStatus(`Sending ${meta.symbol} directly to the verified pair…`);
-  const tokenGas = await realSafeGasLimit(tokenC, "transfer", [pair, rawToken]);
-  const tokenTx = await tokenC.transfer(pair, rawToken, { gasLimit: tokenGas });
-  const tokenReceipt = await tokenTx.wait();
-  if (!tokenReceipt || (tokenReceipt.status !== 1n && tokenReceipt.status !== 1)) {
-    throw new Error("Token transfer to pair reverted.");
-  }
-
-  setLiqStatus(`Sending ${ethers.formatEther(rawNumN)} NUMN through the native NUMN precompile…`);
-  const nativeGas = await realSafeGasLimit(native, "transfer", [pair, rawNumN]);
-  const nativeTx = await native.transfer(pair, rawNumN, { gasLimit: nativeGas });
-  const nativeReceipt = await nativeTx.wait();
-  if (!nativeReceipt || (nativeReceipt.status !== 1n && nativeReceipt.status !== 1)) {
-    throw new Error("Native NUMN transfer to pair reverted.");
-  }
-
-  // Confirm both token balances before minting LP shares.
-  const [pairToken, pairNative] = await Promise.all([
-    tokenC.balanceOf(pair),
-    native.balanceOf(pair)
-  ]);
-  if (pairToken < rawToken) throw new Error("Pair token balance did not increase as expected.");
-  if (pairNative < rawNumN) throw new Error("Pair native NUMN balance did not increase as expected.");
-
-  setLiqStatus("Minting LP tokens from the verified on-chain pair…");
-  const mintGas = await realSafeGasLimit(pairC, "mint", [user]);
-  const mintTx = await pairC.mint(user, { gasLimit: mintGas });
-  const mintReceipt = await mintTx.wait();
-  if (!mintReceipt || (mintReceipt.status !== 1n && mintReceipt.status !== 1)) {
-    throw new Error("LP mint transaction reverted.");
-  }
-
-  return mintReceipt;
-}
-
 async function addLiquidity() {
   if (activeNetworkMode === "tsc") {
     try { await tscAddLiquidity(); } catch (e) { setLiqStatus(cleanRpcError(e), "error"); }
@@ -2235,45 +2228,34 @@ async function addLiquidity() {
     const pairCode = await provider.getCode(pair);
     if (!pairCode || pairCode === "0x") throw new Error(`Pair ${shortAddr(pair)} has no on-chain contract code.`);
 
-    const expiry = deadline();
-    let routerPreflightError = null;
-
-    // First test the configured live router. If its payable native path reverts,
-    // automatically use the Numen-native ERC20 precompile path below instead of
-    // repeatedly asking the wallet to sign a transaction that will fail.
-    try {
-      const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
-      await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
-      const gasLimit = await realSafeGasLimit(
-        router,
-        "addLiquidityNUMN",
-        [token, rawToken, 0, user, expiry],
-        { value: rawNumN }
-      );
-
-      setLiqStatus(`Live router ${shortAddr(nativeRouter)} passed preflight. Confirm in wallet…`);
-      const tx = await router.addLiquidityNUMN(
-        token, rawToken, 0, user, expiry, { value: rawNumN, gasLimit }
-      );
-      setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
-      const receipt = await tx.wait();
-      if (!receipt || (receipt.status !== 1n && receipt.status !== 1)) throw new Error("Liquidity transaction reverted on-chain.");
-      setLiqStatus("Liquidity added successfully through the live router.", "ok");
-      await syncAfterTransaction(receipt.blockNumber);
-    } catch (e) {
-      routerPreflightError = cleanRpcError(e);
-      console.warn("Configured router native-liquidity path failed; using Numen native precompile fallback:", routerPreflightError);
-
-      // Direct pair fallback: Numen native NUMN is an ERC-20-compatible
-      // precompile. Transfer both assets to the real pair and call its real
-      // mint() function. No fake balances, prices, or mock transactions.
-      await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
-      await addLiquidityDirectNative({ token, pair, rawNumN, rawToken, meta });
-      setLiqStatus(
-        `Liquidity added successfully on-chain via the native NUMN pair path. Router preflight was rejected: ${routerPreflightError}`,
-        "ok"
-      );
+    const plan = await readLiquidityPlan({ prov: provider, pair, pairAbi: PAIR_ABI, nativeAddress: nativeNUMN, native: rawNumN, token: rawToken });
+    const bps = BigInt(slippageBps());
+    if ((rawNumN - plan.useNative) * 10000n > rawNumN * bps || (rawToken - plan.useToken) * 10000n > rawToken * bps) {
+      throw new Error(`Amounts do not match the pool ratio, so the extra would be lost to the pool. For ${ethers.formatUnits(rawToken, meta.dec)} ${meta.symbol}, use ${ethers.formatEther(plan.matchNative)} NUMN.`);
     }
+
+    // The router pulls the token with transferFrom, so it needs an allowance first.
+    const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
+    if (await tokenC.allowance(user, nativeRouter) < rawToken) {
+      await tokenC.approve.staticCall(nativeRouter, rawToken);
+      setLiqStatus(`Approve ${meta.symbol} in your wallet…`);
+      const approval = await tokenC.approve(nativeRouter, rawToken);
+      const approvalReceipt = await approval.wait();
+      if (!approvalReceipt || Number(approvalReceipt.status) !== 1) throw new Error("Token approval reverted.");
+    }
+
+    const expiry = deadline();
+    const minLiquidity = minAfterSlippage(plan.liquidity);
+    const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+    await preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry });
+    const gasLimit = await realSafeGasLimit(router, "addLiquidityNUMN", [token, rawToken, minLiquidity, user, expiry], { value: rawNumN });
+    setLiqStatus("Preflight passed. Confirm in wallet…");
+    const tx = await router.addLiquidityNUMN(token, rawToken, minLiquidity, user, expiry, { value: rawNumN, gasLimit });
+    setLiqStatus(`Submitted: <a href="${explorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
+    const receipt = await tx.wait();
+    if (!receipt || Number(receipt.status) !== 1) throw new Error("Liquidity transaction reverted on-chain.");
+    setLiqStatus("Liquidity added successfully.", "ok");
+    await syncAfterTransaction(receipt.blockNumber);
 
     await refreshBalances();
     await refreshTokenBalance();
@@ -2413,9 +2395,10 @@ async function removeLiquidity() {
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
 
+    const [minNUMN, minToken] = await readRemovalMins({ prov: provider, pair: p.pair, pairAbi: PAIR_ABI, nativeAddress: nativeNUMN, tokenAddress: token, lp: lpRaw });
     try {
       await router.removeLiquidityNUMN.staticCall(
-        token, lpRaw, 0, 0, user, deadline()
+        token, lpRaw, minNUMN, minToken, user, deadline()
       );
     } catch (e) {
       throw new Error(
@@ -2427,13 +2410,13 @@ async function removeLiquidity() {
     const gasLimit = await realSafeGasLimit(
       router,
       "removeLiquidityNUMN",
-      [token, lpRaw, 0, 0, user, removeDeadline]
+      [token, lpRaw, minNUMN, minToken, user, removeDeadline]
     );
 
     setLiqStatus(`Live removal preflight passed. Gas limit ${gasLimit.toString()}. Confirm liquidity removal in your wallet…`);
 
     const tx = await router.removeLiquidityNUMN(
-      token, lpRaw, 0, 0, user, removeDeadline, { gasLimit }
+      token, lpRaw, minNUMN, minToken, user, removeDeadline, { gasLimit }
     );
 
     setLiqStatus(
