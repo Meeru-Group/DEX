@@ -201,7 +201,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 .token-modal-backdrop.open{display:flex}.token-modal{width:min(100%,520px);max-height:min(82vh,720px);overflow:hidden;background:#141724;border:1px solid rgba(255,255,255,.12);border-radius:24px 24px 18px 18px;box-shadow:0 25px 90px #000;display:flex;flex-direction:column}
 .token-modal-head{padding:18px 18px 12px;display:flex;align-items:center;justify-content:space-between}.token-modal-search{margin:0 16px 12px;width:calc(100% - 32px);padding:14px 15px;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:#090c15;color:#fff;outline:none}
 .token-network-tabs{display:flex;gap:8px;padding:0 16px 12px}.token-network-tabs button{flex:1;border:1px solid rgba(255,255,255,.12);background:#202436;color:#aeb3c5;padding:10px;border-radius:12px;font-weight:800}.token-network-tabs button.active{background:rgba(139,124,255,.22);border-color:#8b7cff;color:#fff}
-.token-list{overflow:auto;padding:0 10px 14px}.token-row{width:100%;display:flex;align-items:center;gap:12px;padding:12px;border:0;border-radius:13px;background:transparent;color:#fff;text-align:left}.token-row:active,.token-row:hover{background:rgba(255,255,255,.07)}.token-row .token-icon{width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center;border-radius:50%;background:linear-gradient(135deg,#8b7cff,#52dfff);font-weight:900}.token-row small{display:block;color:var(--muted);margin-top:3px}.token-row .token-balance{margin-left:auto;color:#d7d9e5;font-size:12px}.token-empty{padding:24px 14px;color:var(--muted);text-align:center;font-size:13px}
+.token-list{overflow:auto;padding:0 10px 14px}.token-row{width:100%;display:flex;align-items:center;gap:12px;padding:12px;border:0;border-radius:13px;background:transparent;color:#fff;text-align:left}.token-row:active,.token-row:hover{background:rgba(255,255,255,.07)}.token-row .token-icon{width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center;border-radius:50%;background:linear-gradient(135deg,#8b7cff,#52dfff);font-weight:900}.token-row .token-logo{object-fit:cover;background:#202436}.dex-network-switch{margin:0 0 12px}.dex-network-switch button{min-height:42px}.token-picker-section{padding:8px 12px;color:var(--muted);font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}.token-row small{display:block;color:var(--muted);margin-top:3px}.token-row .token-balance{margin-left:auto;color:#d7d9e5;font-size:12px}.token-empty{padding:24px 14px;color:var(--muted);text-align:center;font-size:13px}
 .token-picker-hint{font-size:11px;color:var(--muted);margin:8px 2px 0}.token-contract-entry{display:flex;gap:8px;margin-top:10px}.token-contract-entry input{min-width:0;flex:1}.token-contract-entry button{border:1px solid var(--line);border-radius:12px;background:#24283a;color:#fff;padding:0 12px;font-weight:800}
 @media(max-width:650px){.swap-details{grid-template-columns:1fr 1fr}.swap-detail{padding:10px}.swap-detail strong{font-size:12px}}
 
@@ -239,6 +239,11 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <section id="swapView" class="view active">
  <div class="layout">
   <div class="card swap-card">
+   <div class="token-network-tabs dex-network-switch" aria-label="Select blockchain">
+    <button type="button" data-dex-network="numen" class="active">Numen · NUMN</button>
+    <button type="button" data-dex-network="tsc">TSC · TC</button>
+   </div>
+   <div id="rpcHealth" class="status">Checking Numen and TSC RPC endpoints…</div>
    <div class="modebar">
     <button class="mode-btn active" data-mode="buy">NUMN → Token</button>
     <button class="mode-btn" data-mode="sell">Token → NUMN</button>
@@ -248,7 +253,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
     <div class="labelrow"><span class="label" id="payLabel">You pay</span><span class="balance" id="walletBalance">—</span></div>
     <div class="amountrow">
      <input id="swapAmount" class="amount" placeholder="0.0" inputmode="decimal" autocomplete="off">
-     <div class="token-select"><span class="token-icon">N</span><span id="paySymbol">NUMN</span><button class="max" id="buyMax">MAX</button></div>
+     <div class="token-select"><span class="token-icon" id="payIcon">N</span><span id="paySymbol">NUMN</span><button class="max" id="buyMax">MAX</button></div>
     </div>
     <div class="small" id="amountHint" style="color:#666d80;font-size:10px;margin-top:6px">Native NUMN</div>
    </div>
@@ -277,6 +282,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
    <div class="settings"><span>Slippage tolerance</span><select id="slippage"><option value="0.1">0.1%</option><option value="0.5" selected>0.5%</option><option value="1">1%</option><option value="2">2%</option><option value="5">5%</option></select></div>
 
    <button id="swapAction" class="primary">Swap NUMN → Token</button>
+   <div class="small" id="networkTxHint" style="color:#858ba0;margin-top:8px">Choose a blockchain. Transactions require the wallet to be connected to the same network.</div>
    <div id="status" class="status"></div>
    <div class="notice">Quotes and balances are read from the live chain. Your wallet signs every transaction. Never sign a transaction you have not reviewed.</div>
   </div>
@@ -388,7 +394,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   </div>
   <div class="small" style="margin-top:8px;color:#777d90">Pair: <span id="pairForRemove">—</span></div>
   <div id="liqStatus" class="status"></div>
-  <div class="small" style="margin-top:8px;color:#777d90">Safety: TSC liquidity writes unlock only after deployed bytecode hashes and Router factory / WrappedTC / fee-recipient state match the deployment manifest. RPC simulation must pass before your wallet is asked to sign.</div>
+  <div class="small" style="margin-top:8px;color:#777d90">Selected chain controls the native asset (NUMN or TC). TSC pool creation, swaps and liquidity require successful live contract verification and transaction simulation.</div>
   <button id="loadLiq" class="secondary" style="margin-top:10px;width:100%">Refresh liquidity position</button>
   <div class="notice">This is custom AMM/router code and is not independently audited. Use controlled amounts until you have completed your own contract review and testing.</div>
  </div>
@@ -412,7 +418,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 <script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
 <script src="config.js"></script>
 <script src="tsc-chain-config.example.js"></script>
-<script>window.TSC_DEPLOYMENT_MANIFEST = {"network": {"name": "TSC Mainnet", "chainId": 330844, "rpc": "https://330844.rpc.thirdweb.com", "explorer": "https://tscscan.com", "nativeCurrency": {"name": "TTcoin", "symbol": "TC", "decimals": 18}}, "deployer": "0x24378e467264744246C12e1a8B003Af97C1393Cb", "feeRecipient": "0x24378e467264744246C12e1a8B003Af97C1393Cb", "contracts": {"factory": "0x20bb7aD9637e31f19aBbb28E3D5a214B9B164Db1", "wrappedTC": "0x3d072d68bAeC66f4C99646e5C14E9abcBDE2c097", "router": "0xCbD247Aa8F060ed8c612159B6f1713Eae59ad1F4"}, "transactions": {"factory": "0xb11ff30c624f8a4049be1cd439e97b0d6cbd3abdc63fe3b57502d49fc2fa6526", "wrappedTC": "0xb4a0c32af55aae4dc915c41630cb557caf054a59cfb1866486d4e277c72200b7", "router": "0x596c948a5f378b2190755d6590b188415650cfcabeaee76906bcc4b57971c7c1"}, "runtimeCodeHashes": {"factory": "0xb7db03577f9b16b9378e8483a58f12a140207a11150b63c8d34f3f411a1db1fd", "wrappedTC": "0x422abf867a8618ecc969c6264be1017ceaf69e45e897438a3c944ae5047e791d", "router": "0xfb1039a12f0b92980899ec9a4f785477919e58747e69800250daf8002cf8f945"}, "status": "deployed-code-and-constructor-state-checked; source-verification-and-audit-pending"};</script>
+<script>window.TSC_DEPLOYMENT_MANIFEST = {"network": {"name": "TSC Mainnet", "chainId": 330844, "rpc": "https://mainnet-rpc.tscscan.com", "explorer": "https://tscscan.com", "nativeCurrency": {"name": "TTcoin", "symbol": "TC", "decimals": 18}}, "deployer": "0x24378e467264744246C12e1a8B003Af97C1393Cb", "feeRecipient": "0x24378e467264744246C12e1a8B003Af97C1393Cb", "contracts": {"factory": "0x20bb7aD9637e31f19aBbb28E3D5a214B9B164Db1", "wrappedTC": "0x3d072d68bAeC66f4C99646e5C14E9abcBDE2c097", "router": "0xCbD247Aa8F060ed8c612159B6f1713Eae59ad1F4"}, "transactions": {"factory": "0xb11ff30c624f8a4049be1cd439e97b0d6cbd3abdc63fe3b57502d49fc2fa6526", "wrappedTC": "0xb4a0c32af55aae4dc915c41630cb557caf054a59cfb1866486d4e277c72200b7", "router": "0x596c948a5f378b2190755d6590b188415650cfcabeaee76906bcc4b57971c7c1"}, "runtimeCodeHashes": {"factory": "0xb7db03577f9b16b9378e8483a58f12a140207a11150b63c8d34f3f411a1db1fd", "wrappedTC": "0x422abf867a8618ecc969c6264be1017ceaf69e45e897438a3c944ae5047e791d", "router": "0xfb1039a12f0b92980899ec9a4f785477919e58747e69800250daf8002cf8f945"}, "status": "deployed-code-and-constructor-state-checked; source-verification-and-audit-pending"};</script>
 <script src="app.js"></script>
 </body>
 </html>

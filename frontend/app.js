@@ -80,15 +80,14 @@ function setTscReadOnlyMode(enabled, account = null) {
     const el = $(id);
     if (el) el.disabled = enabled && !tscDeploymentVerified;
   }
-  // TSC swap routing is a separate integration phase; never expose an enabled swap on TSC.
   const swapButton = $("swapAction");
-  if (swapButton) swapButton.disabled = enabled;
+  if (swapButton) swapButton.disabled = enabled && !tscDeploymentVerified;
   const notice = $("tscModeNotice");
   if (notice) {
     notice.classList.toggle("hidden", !enabled);
     notice.innerHTML = enabled
       ? (tscDeploymentVerified
-        ? "<strong>TSC Mainnet verified.</strong> TSC liquidity actions are enabled after live bytecode and router-state checks. Swaps remain disabled until separately integrated."
+        ? "<strong>TSC Mainnet verified.</strong> TC/token swaps and TSC liquidity actions are enabled after live bytecode and router-state checks."
         : "<strong>TSC Mainnet detected.</strong> Liquidity transactions are locked because live deployment verification did not pass. Do not deposit funds.")
       : "";
   }
@@ -799,6 +798,10 @@ const TSC_ROUTER_ABI = [
   "function createNativePair(address) returns(address)",
   "function getNativePair(address) view returns(address)",
   "function addLiquidityTC(address,uint256,uint256,uint256,uint256,address,uint256) payable returns(uint256)",
+  "function quote(uint256,address,address) view returns(uint256)",
+  "function swapExactTCForTokens(uint256,address,address,uint256) payable returns(uint256)",
+  "function swapExactTokensForTC(uint256,uint256,address,address,uint256) returns(uint256)",
+  "function swapExactTokensForTokens(uint256,uint256,address,address,address,uint256) returns(uint256)",
   "function removeLiquidityTC(address,uint256,uint256,uint256,address,uint256) returns(uint256,uint256)",
   "function factory() view returns(address)",
   "function wtc() view returns(address)",
@@ -1057,11 +1060,14 @@ async function tokenMeta(token) {
   if (!ethers.isAddress(token)) throw new Error("Invalid ERC-20 address.");
   const c = new ethers.Contract(token, ERC20_ABI, provider);
   const dec = Number(await c.decimals());
-  const [symbol, name] = await Promise.all([
+  const [symbol, name, logoURI, imageURI] = await Promise.all([
     c.symbol().catch(() => "TOKEN"),
-    c.name().catch(() => "ERC-20")
+    c.name().catch(() => "ERC-20"),
+    c.logoURI?.().catch(() => "") || Promise.resolve(""),
+    c.image?.().catch(() => "") || Promise.resolve("")
   ]);
-  return { c, dec, symbol, name };
+  const candidateLogo = typeof logoURI === "string" && logoURI ? logoURI : imageURI;
+  return { c, dec, symbol, name, logoURI: typeof candidateLogo === "string" && /^https:\/\//i.test(candidateLogo) ? candidateLogo : "" };
 }
 
 async function refreshBalances() {
@@ -1279,12 +1285,39 @@ async function renderPool(token) {
   }
 }
 async function quoteSwap() {
-  if (!provider) return;
-  if (tokenPickerState.selectedTokenNetwork !== "numen" || activeNetworkMode !== "numen") {
-    lastQuote = null;
-    $("quoteOut").textContent = "Swap unavailable on this network";
-    $("minimumReceived").textContent = "—";
+  const selectedNetwork = tokenPickerState.selectedTokenNetwork || tokenPickerState.network || "numen";
+  const readProvider = selectedNetwork === "tsc" ? pickerProvider("tsc") : (provider || pickerProvider("numen"));
+  if (!readProvider) return;
+  if (selectedNetwork === "tsc") {
+    const token = $("token").value.trim();
+    const amount = $("swapAmount").value.trim();
+    if (!ethers.isAddress(token) || !amount || Number(amount) <= 0) { lastQuote = null; $("quoteOut").textContent = "—"; $("minimumReceived").textContent = "—"; return; }
+    try {
+      const cfg = tscConfig();
+      const m = await pickerTokenMeta(token, readProvider);
+      const router = new ethers.Contract(cfg.contracts.router, TSC_ROUTER_ABI, readProvider);
+      let rawIn, out, outDecimals;
+      if (swapMode === "buy") {
+        rawIn = ethers.parseEther(amount);
+        const net = rawIn - rawIn * 5n / 10000n;
+        out = await router.quote(net, cfg.contracts.wrappedTC, token);
+        outDecimals = m.dec;
+        $("quoteOut").textContent = `${fmt(ethers.formatUnits(out, m.dec), 6)} ${m.symbol}`;
+      } else {
+        rawIn = ethers.parseUnits(amount, m.dec);
+        const net = rawIn - rawIn * 5n / 10000n;
+        out = await router.quote(net, token, cfg.contracts.wrappedTC);
+        outDecimals = 18;
+        $("quoteOut").textContent = `${fmt(ethers.formatEther(out), 6)} TC`;
+      }
+      const min = minAfterSlippage(out);
+      $("minimumReceived").textContent = `${fmt(ethers.formatUnits(min, outDecimals), 6)} ${swapMode === "buy" ? m.symbol : "TC"}`;
+      lastQuote = { out, min, meta: m, network: "tsc" };
+    } catch (e) { lastQuote = null; $("quoteOut").textContent = "No live TSC quote"; $("minimumReceived").textContent = "—"; }
     return;
+  }
+  if (selectedNetwork !== "numen" || activeNetworkMode !== "numen") {
+    lastQuote = null; $("quoteOut").textContent = "Connect wallet to Numen for a transaction quote"; $("minimumReceived").textContent = "—"; return;
   }
   const token = $("token").value.trim();
   const amount = $("swapAmount").value.trim();
@@ -1330,6 +1363,10 @@ async function quoteSwap() {
 
 function setSwapMode(mode) {
   swapMode = mode;
+  const nativeSymbol = tokenPickerState.selectedTokenNetwork === "tsc" ? "TC" : "NUMN";
+  $("payIcon").textContent = nativeSymbol === "TC" ? "T" : "N";
+  document.querySelector('[data-mode="buy"]').textContent = `${nativeSymbol} → Token`;
+  document.querySelector('[data-mode="sell"]').textContent = `Token → ${nativeSymbol}`;
   document.querySelectorAll(".mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
 
   if (mode === "buy") {
@@ -1337,22 +1374,85 @@ function setSwapMode(mode) {
     $("paySymbol").textContent = "NUMN";
     $("receiveLabel").textContent = "You receive";
     $("receiveSymbol").textContent = $("receiveSymbol").textContent || "TOKEN";
-    $("swapAction").textContent = "Swap NUMN → Token";
-    $("amountHint").textContent = "Native NUMN";
+    $("paySymbol").textContent = nativeSymbol;
+    $("swapAction").textContent = `Swap ${nativeSymbol} → Token`;
+    $("amountHint").textContent = `Native ${nativeSymbol}`;
   } else {
     $("payLabel").textContent = "You pay";
     $("paySymbol").textContent = $("receiveSymbol").textContent || "TOKEN";
     $("receiveLabel").textContent = "You receive";
-    $("receiveSymbol").textContent = "NUMN";
-    $("swapAction").textContent = "Swap Token → NUMN";
+    $("receiveSymbol").textContent = nativeSymbol;
+    $("receiveIcon").textContent = nativeSymbol === "TC" ? "T" : "N";
+    $("paySymbol").textContent = $("tokenName").textContent.split(" · ")[0] || "TOKEN";
+    $("payIcon").textContent = $("paySymbol").textContent.slice(0,1).toUpperCase();
+    $("swapAction").textContent = `Swap Token → ${nativeSymbol}`;
     $("amountHint").textContent = "ERC-20 token amount";
   }
   quoteSwap();
 }
 
 async function executeSwap() {
-  if (tokenPickerState.selectedTokenNetwork !== "numen") {
-    setStatus("TSC swap is not integrated yet. Select a Numen token to swap.", "error"); return;
+  if (tokenPickerState.selectedTokenNetwork === "tsc") {
+    try {
+      await assertTscWalletNetwork();
+      const token = $("token").value.trim();
+      const amount = $("swapAmount").value.trim();
+      if (!ethers.isAddress(token) || !amount || Number(amount) <= 0) throw new Error("Enter a valid token and amount greater than zero.");
+      const cfg = tscConfig();
+      const meta = await tokenMeta(token);
+      const router = tscRouter(signer);
+      const routerRead = tscRouter(provider);
+      const expiry = deadline();
+      if (swapMode === "buy") {
+        const raw = ethers.parseEther(amount);
+        const bal = await provider.getBalance(user);
+        if (bal < raw) throw new Error("Insufficient TC balance for this swap.");
+        const pair = await tscGetPair(token);
+        if (pair === ethers.ZeroAddress) throw new Error("No TC/token pool exists. Create the pool and add liquidity first.");
+        const net = raw - raw * 5n / 10000n;
+        const out = await routerRead.quote(net, cfg.contracts.wrappedTC, token);
+        if (out <= 0n) throw new Error("TSC pool has no usable liquidity.");
+        const min = minAfterSlippage(out);
+        const args = [min, token, user, expiry];
+        await router.swapExactTCForTokens.staticCall(...args, { value: raw });
+        const gasLimit = await realSafeGasLimit(router, "swapExactTCForTokens", args, { value: raw });
+        setStatus(`TSC preflight passed. Confirm ${amount} TC → ${meta.symbol} in your wallet…`);
+        const tx = await router.swapExactTCForTokens(...args, { value: raw, gasLimit });
+        setStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
+        const receipt = await tx.wait();
+        if (!receipt || Number(receipt.status) !== 1) throw new Error("TSC swap reverted on-chain.");
+      } else {
+        const raw = ethers.parseUnits(amount, meta.dec);
+        const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
+        const bal = await tokenC.balanceOf(user);
+        if (bal < raw) throw new Error(`Insufficient ${meta.symbol} balance.`);
+        const pair = await tscGetPair(token);
+        if (pair === ethers.ZeroAddress) throw new Error("No TC/token pool exists for this token.");
+        const net = raw - raw * 5n / 10000n;
+        const out = await routerRead.quote(net, token, cfg.contracts.wrappedTC);
+        if (out <= 0n) throw new Error("TSC pool has no usable liquidity.");
+        const min = minAfterSlippage(out);
+        let allowance = await tokenC.allowance(user, cfg.contracts.router);
+        if (allowance < raw) {
+          await tokenC.approve.staticCall(cfg.contracts.router, raw);
+          setStatus(`Approve ${meta.symbol} for TSC Router…`);
+          const approval = await tokenC.approve(cfg.contracts.router, raw);
+          const ar = await approval.wait();
+          if (!ar || Number(ar.status) !== 1) throw new Error("TSC token approval reverted.");
+        }
+        const args = [raw, min, token, user, expiry];
+        await router.swapExactTokensForTC.staticCall(...args);
+        const gasLimit = await realSafeGasLimit(router, "swapExactTokensForTC", args);
+        setStatus(`TSC preflight passed. Confirm ${meta.symbol} → TC in your wallet…`);
+        const tx = await router.swapExactTokensForTC(...args, { gasLimit });
+        setStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
+        const receipt = await tx.wait();
+        if (!receipt || Number(receipt.status) !== 1) throw new Error("TSC swap reverted on-chain.");
+      }
+      setStatus("Swap confirmed on TSC Mainnet.", "ok");
+      await refreshBalances(); await refreshTokenBalance(); await refreshPoolOverview(); await quoteSwap();
+    } catch (e) { setStatus(cleanRpcError(e), "error"); }
+    return;
   }
   try { await assertNumenWalletNetwork(); } catch (e) { setStatus(walletErrorMessage(e), "error"); return; }
 
@@ -1548,8 +1648,9 @@ function updateLiquidityButtonState() {
   try {
     validAmounts = Boolean(numN && tokenAmount && ethers.parseEther(numN) > 0n && Number(tokenAmount) > 0 && token && ethers.isAddress(token));
   } catch {}
-  btn.disabled = !validAmounts;
-  btn.title = validAmounts ? "Preflight runs before the transaction is sent." : "Enter token address, NUMN amount and token amount greater than 0.";
+  const tscWriteLocked = activeNetworkMode === "tsc-readonly";
+  btn.disabled = !validAmounts || tscWriteLocked;
+  btn.title = tscWriteLocked ? "TSC contract verification has not passed; liquidity writes are locked." : (validAmounts ? "Preflight runs before the transaction is sent." : "Enter token address, native coin amount and token amount greater than 0.");
 }
 
 function clearLiquidityError() {
@@ -2221,7 +2322,7 @@ function pickerProvider(network) {
     const cfg = window.TSC_DEPLOYMENT_MANIFEST;
     if (!cfg?.network?.rpc || !cfg?.contracts?.factory) throw new Error("TSC read-only network configuration is unavailable.");
     tokenPickerState.providers.tsc = new ethers.JsonRpcProvider(
-      cfg.network.rpc, { name: "tsc-mainnet", chainId: Number(cfg.network.chainId) }, { staticNetwork: true, batchMaxCount: 1 }
+      window.TSC_CHAIN_CONFIG?.rpc || cfg.network.rpc, { name: "tsc-mainnet", chainId: Number(cfg.network.chainId) }, { staticNetwork: true, batchMaxCount: 1 }
     );
   }
   return tokenPickerState.providers.tsc;
@@ -2233,7 +2334,12 @@ async function pickerTokenMeta(token, readProvider) {
   ]);
   const dec = Number(decRaw);
   if (!Number.isInteger(dec) || dec < 0 || dec > 36) throw new Error("Unsupported token decimals.");
-  return { c, dec, symbol: String(symbol).slice(0, 24), name: String(name).slice(0, 64) };
+  const [logoURI, imageURI] = await Promise.all([
+    c.logoURI?.().catch(() => "") || Promise.resolve(""),
+    c.image?.().catch(() => "") || Promise.resolve("")
+  ]);
+  const candidateLogo = typeof logoURI === "string" && logoURI ? logoURI : imageURI;
+  return { c, dec, symbol: String(symbol).slice(0, 24), name: String(name).slice(0, 64), logoURI: typeof candidateLogo === "string" && /^https:\/\//i.test(candidateLogo) ? candidateLogo : "" };
 }
 async function discoverPickerTokens(network) {
   const readProvider = pickerProvider(network);
@@ -2263,7 +2369,7 @@ async function discoverPickerTokens(network) {
         if (nativeReserve <= 0n || tokenReserve <= 0n || seen.has(tokenAddress.toLowerCase())) return null;
         seen.add(tokenAddress.toLowerCase());
         const meta = await pickerTokenMeta(tokenAddress, readProvider);
-        return { address: tokenAddress, pair: pairAddress, symbol: meta.symbol, name: meta.name, decimals: meta.dec, nativeReserve };
+        return { address: tokenAddress, pair: pairAddress, symbol: meta.symbol, name: meta.name, decimals: meta.dec, logoURI: meta.logoURI, nativeReserve };
       } catch (e) { console.debug("Token picker skipped unreadable pool", indices[j], e); return null; }
     }));
     rows.push(...candidates.filter(Boolean));
@@ -2274,16 +2380,17 @@ async function discoverPickerTokens(network) {
 function tokenRowHtml(row) {
   const initial = (row.symbol || row.name || "?").trim().slice(0, 1).toUpperCase();
   const address = escapeHtml(row.address);
-  return `<button type="button" class="token-row" data-token-address="${address}"><span class="token-icon">${escapeHtml(initial)}</span><span><b>${escapeHtml(row.symbol)}</b><small>${escapeHtml(row.name)} · ${shortAddr(row.address)}</small></span><span class="token-balance" data-picker-balance="${address}"></span></button>`;
+  const icon = row.logoURI ? `<img class="token-icon token-logo" src="${escapeHtml(row.logoURI)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'">` : "";
+  return `<button type="button" class="token-row" data-token-address="${address}">${icon}<span class="token-icon token-fallback" style="${row.logoURI ? "display:none" : ""}">${escapeHtml(initial)}</span><span><b>${escapeHtml(row.symbol)}</b><small>${escapeHtml(row.name)} · ${shortAddr(row.address)}</small></span><span class="token-balance" data-picker-balance="${address}"></span></button>`;
 }
 function renderTokenPickerList() {
   const list = $("tokenPickerList");
   if (!list) return;
   const q = ($("tokenSearch")?.value || "").trim().toLowerCase();
   const rows = tokenPickerState.rows.filter(row => !q || row.symbol.toLowerCase().includes(q) || row.name.toLowerCase().includes(q) || row.address.toLowerCase() === q || row.address.toLowerCase().includes(q));
-  list.innerHTML = rows.length ? rows.map(tokenRowHtml).join("") : `<div class="token-empty">${tokenPickerState.loading ? "Loading pool tokens…" : "No matching live-liquidity token found. You can paste a token contract address below the swap panel."}</div>`;
+  list.innerHTML = rows.length ? `<div class="token-picker-section">${q ? "Search results" : "Available pools · highest native liquidity first"}</div>${rows.map(tokenRowHtml).join("")}` : `<div class="token-empty">${tokenPickerState.loading ? "Loading pool tokens…" : "No matching live-liquidity token found. You can paste a token contract address below the swap panel."}</div>`;
   list.querySelectorAll("[data-token-address]").forEach(button => button.addEventListener("click", () => selectSwapToken(button.dataset.tokenAddress)));
-  if (user && provider && activeNetworkMode === "numen" && tokenPickerState.network === "numen") {
+  if (user && provider && ((activeNetworkMode === "numen" && tokenPickerState.network === "numen") || (activeNetworkMode === "tsc" && tokenPickerState.network === "tsc"))) {
     rows.forEach(async row => {
       try {
         const c = new ethers.Contract(row.address, ERC20_ABI, provider);
@@ -2328,15 +2435,21 @@ async function selectSwapToken(address) {
     const readProvider = pickerProvider(network);
     const meta = await pickerTokenMeta(address, readProvider);
     $("token").value = address;
-    $("receiveSymbol").textContent = meta.symbol;
-    $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase();
+    const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
+    if (swapMode === "buy") {
+      $("receiveSymbol").textContent = meta.symbol;
+      $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase();
+    } else {
+      $("paySymbol").textContent = meta.symbol;
+      $("payIcon").textContent = meta.symbol.slice(0, 1).toUpperCase();
+      $("receiveSymbol").textContent = nativeSymbol;
+      $("receiveIcon").textContent = network === "tsc" ? "T" : "N";
+    }
     $("tokenName").textContent = `${meta.name} · ${meta.dec} decimals`;
-    if (swapMode === "sell") $("paySymbol").textContent = meta.symbol;
     closeTokenPicker();
-    if (network !== "numen") {
-      setStatus("TSC token selected for browsing. TSC swaps are not enabled yet; no transaction can be submitted.", "error");
-      $("quoteOut").textContent = "TSC swap unavailable";
-      $("minimumReceived").textContent = "—";
+    if (network === "tsc") {
+      setStatus("TSC token selected. Live TC/token quote will load when a pool exists; wallet must be on TSC to trade.", "ok");
+      await quoteSwap();
       return;
     }
     await refreshTokenBalance();
@@ -2344,17 +2457,65 @@ async function selectSwapToken(address) {
   } catch (e) { setStatus(`Token selection failed: ${cleanRpcError(e)}`, "error"); }
 }
 async function loadManualSwapToken() {
-  tokenPickerState.selectedTokenNetwork = "numen";
+  tokenPickerState.selectedTokenNetwork = tokenPickerState.network || "numen";
   const address = $("token").value.trim();
   if (!ethers.isAddress(address)) { setStatus("Enter a valid token contract address.", "error"); return; }
   try {
-    const meta = await pickerTokenMeta(address, pickerProvider("numen"));
-    $("receiveSymbol").textContent = meta.symbol;
-    $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase();
+    const meta = await pickerTokenMeta(address, pickerProvider(tokenPickerState.selectedTokenNetwork));
+    if (swapMode === "buy") { $("receiveSymbol").textContent = meta.symbol; $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase(); }
+    else { $("paySymbol").textContent = meta.symbol; $("payIcon").textContent = meta.symbol.slice(0, 1).toUpperCase(); }
     $("tokenName").textContent = `${meta.name} · ${meta.dec} decimals`;
-    await refreshTokenBalance(); await quoteSwap();
+    if ((tokenPickerState.selectedTokenNetwork === "tsc" && activeNetworkMode === "tsc") || (tokenPickerState.selectedTokenNetwork === "numen" && activeNetworkMode === "numen")) await refreshTokenBalance();
+    else $("tokenBalance").textContent = "Connect wallet to selected network";
+    await quoteSwap();
     setStatus(`${meta.symbol} token loaded. A live pool is still required before swapping.`, "ok");
   } catch (e) { setStatus(`Token address could not be loaded: ${cleanRpcError(e)}`, "error"); }
+}
+
+async function selectDexNetwork(network) {
+  if (!["numen", "tsc"].includes(network)) return;
+  tokenPickerState.network = network;
+  tokenPickerState.selectedTokenNetwork = network;
+  document.querySelectorAll("[data-dex-network]").forEach(b => b.classList.toggle("active", b.dataset.dexNetwork === network));
+  const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
+  $("payIcon").textContent = network === "tsc" ? "T" : "N";
+  if (swapMode === "buy") { $("paySymbol").textContent = nativeSymbol; $("swapAction").textContent = `Swap ${nativeSymbol} → Token`; }
+  else { $("receiveSymbol").textContent = nativeSymbol; $("swapAction").textContent = `Swap Token → ${nativeSymbol}`; }
+  $("amountHint").textContent = `Native ${nativeSymbol}`;
+  document.querySelector('[data-mode="buy"]').textContent = `${nativeSymbol} → Token`;
+  document.querySelector('[data-mode="sell"]').textContent = `Token → ${nativeSymbol}`;
+  $("createPool").textContent = `Create Native ${nativeSymbol} / Token Pool`;
+  $("liqNumN").placeholder = `${nativeSymbol} amount`;
+  $("reserveNumN").previousElementSibling.textContent = `${nativeSymbol} reserve`;
+  if (user && injectedProvider?.request) {
+    const wanted = network === "tsc" ? 330844 : 32026;
+    const current = Number(BigInt(await injectedProvider.request({ method: "eth_chainId" }).catch(() => "0x0")));
+    if (current !== wanted) {
+      try { await injectedProvider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x" + wanted.toString(16) }] }); }
+      catch (e) {
+        if (e?.code === 4902) {
+          const params = network === "tsc"
+            ? { chainId: "0x50c5c", chainName: "TSC Mainnet", nativeCurrency: { name: "TTcoin", symbol: "TC", decimals: 18 }, rpcUrls: ["https://mainnet-rpc.tscscan.com", "https://330844.rpc.thirdweb.com"], blockExplorerUrls: ["https://tscscan.com"] }
+            : { chainId: "0x7d1a", chainName: "Numen Mainnet", nativeCurrency: { name: "Numen", symbol: "NUMN", decimals: 18 }, rpcUrls: ["https://rpc.numen-network.org"], blockExplorerUrls: ["https://explorer.numen-network.org"] };
+          await injectedProvider.request({ method: "wallet_addEthereumChain", params: [params] });
+        } else throw e;
+      }
+      await connect();
+    } else if (network === "tsc" && activeNetworkMode !== "tsc") await connect();
+    else if (network === "numen" && activeNetworkMode !== "numen") await connect();
+  }
+  await loadTokenPicker(network);
+  await quoteSwap();
+}
+
+async function probeRpcHealth() {
+  const el = $("rpcHealth"); if (!el) return;
+  const checks = await Promise.all([
+    ["Numen", () => pickerProvider("numen").getBlockNumber()],
+    ["TSC", () => pickerProvider("tsc").getBlockNumber()]
+  ].map(async ([name, fn]) => { try { const block = await fn(); return `${name}: live · #${block}`; } catch (e) { return `${name}: unavailable`; } }));
+  el.textContent = checks.join("  |  ");
+  el.classList.toggle("error", checks.some(x => x.includes("unavailable")));
 }
 
 async function init() {
@@ -2422,6 +2583,7 @@ async function init() {
     });
   });
 
+  document.querySelectorAll("[data-dex-network]").forEach(b => b.addEventListener("click", () => selectDexNetwork(b.dataset.dexNetwork).catch(e => setStatus(cleanRpcError(e), "error"))));
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", () => setSwapMode(b.dataset.mode));
   });
@@ -2501,6 +2663,8 @@ async function init() {
   });
 
   const eth = await getInjectedProviderAsync();
+  probeRpcHealth().catch(e => { const el = $("rpcHealth"); if (el) el.textContent = `RPC status unavailable: ${cleanRpcError(e)}`; });
+
   if (eth?.on) {
     eth.on("accountsChanged", async (accounts) => {
       signer = null;
