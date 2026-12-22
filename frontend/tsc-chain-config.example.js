@@ -2,8 +2,8 @@
 window.TSC_CHAIN_CONFIG = {
   chainName: "TSC Mainnet",
   chainId: 330844,
-  rpc: "https://mainnet-rpc.tscscan.com",
-  fallbackRpc: "https://330844.rpc.thirdweb.com",
+  rpc: "https://330844.rpc.thirdweb.com",
+  fallbackRpc: "https://mainnet-rpc.tscscan.com",
   explorer: "https://tscscan.com",
   nativeCurrency: { name: "TTcoin", symbol: "TC", decimals: 18 },
   contracts: {

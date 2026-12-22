@@ -1643,7 +1643,7 @@ async function executeSwap() {
         setStatus("Swap preflight failed. Running checks…");
         const report = await diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry });
         // Set directly: cleanRpcError() would replace the whole report.
-        setStatus(`Swap preflight failed.\n${report}`, "error");
+        setStatus(`Swap preflight failed.\n${report}\n${error.message}`, "error");
         return;
       }
 
@@ -1788,6 +1788,7 @@ function decodeRevertData(data) {
 }
 
 function cleanRpcError(error) {
+  if (error?.isReport) return error.message;
   const decoded = decodeRevertData(extractRevertData(error));
   if (decoded) return decoded;
 
@@ -1808,7 +1809,8 @@ function cleanRpcError(error) {
   }
   if (/execution reverted/i.test(msg)) {
     const match = msg.match(/execution reverted(?::\s*([^\n]+))?/i);
-    if (match?.[1]) return match[1].trim();
+    // "execution reverted: " with a blank reason must not become an empty message.
+    if (match?.[1]?.trim()) return match[1].trim();
     return "Contract execution reverted. Check pool reserves, token restrictions, balance, allowance and slippage.";
   }
   return msg;
@@ -1876,6 +1878,28 @@ async function validateLiquidityInputs() {
 // First simulate the exact transaction, then probe bounded gas ceilings against
 // the live RPC. The selected gas limit is derived from the real RPC response;
 // no mock gas number is used.
+// Asks the node which inner call of a failed simulation reverted. Read-only.
+async function traceFailure(tx) {
+  const names = { [nativeRouter.toLowerCase()]: "ROUTER", [nativeNUMN.toLowerCase()]: "0x0802", [String(user).toLowerCase()]: "YOU" };
+  const name = (a) => names[String(a).toLowerCase()] || shortAddr(a);
+  try {
+    const trace = await new ethers.JsonRpcProvider(rpc).send("debug_traceCall", [
+      { from: tx.from, to: tx.to, data: tx.data, value: ethers.toQuantity(tx.value || 0n) },
+      "latest",
+      { tracer: "callTracer" }
+    ]);
+    const failed = [];
+    const walk = (f) => {
+      if (f.error) failed.push(`${name(f.from)} -> ${name(f.to)} ${String(f.input || "0x").slice(0, 10)}: ${f.error} ${f.revertReason || ""}`.trim());
+      (f.calls || []).forEach(walk);
+    };
+    walk(trace);
+    return failed.length ? `Failed calls: ${failed.join(" | ")}` : "Trace shows no failed call.";
+  } catch (e) {
+    return `Trace unavailable: ${String(e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 120)}`;
+  }
+}
+
 async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   const populated = await contract[method].populateTransaction(...args, overrides);
 
@@ -1892,7 +1916,10 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   } catch (error) {
     const detail = cleanRpcError(error);
     const data = extractRevertData(error);
-    throw new Error(`Numen preflight eth_call failed for ${method}. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""}`);
+    const trace = String(simulationTx.to).toLowerCase() === nativeRouter.toLowerCase() ? await traceFailure(simulationTx) : "";
+    const report = new Error(`Numen preflight eth_call failed for ${method}. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""} ${trace}`);
+    report.isReport = true;
+    throw report;
   }
 
   let estimated;
