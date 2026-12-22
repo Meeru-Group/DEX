@@ -354,10 +354,10 @@ function poolPriceNumber(numNReserve, tokenReserve, tokenDecimals) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function formatPoolPrice(numNReserve, tokenReserve, tokenDecimals, digits = 8) {
+function formatPoolPrice(numNReserve, tokenReserve, tokenDecimals, digits = 8, nativeSymbol = "NUMN") {
   if (tokenReserve <= 0n) return "—";
   const raw = poolPriceRaw(numNReserve, tokenReserve, tokenDecimals);
-  return `${fmt(ethers.formatEther(raw), digits)} NUMN`;
+  return `${fmt(ethers.formatEther(raw), digits)} ${nativeSymbol}`;
 }
 
 const PRICE_HISTORY_PREFIX = "wtmr-dex-price-history-v1:";
@@ -567,55 +567,50 @@ async function renderSelectedPrice(rows) {
   }
 
   if (select && select.value !== row.token) select.value = row.token;
-  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8);
-  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain`;
+  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8, row.nativeSymbol || "NUMN");
+  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain · ${row.nativeSymbol || "NUMN"}`;
   await refreshSelectedCandleChart();
 }
 
-async function getNativePriceRows() {
-  if (!provider) return [];
-  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+let priceNetwork = "numen";
+const priceRowsCache = {};
+async function getNativePriceRows(network = priceNetwork) {
+  const cached = priceRowsCache[network];
+  if (cached && Date.now() - cached.at < 20_000) return cached.rows;
+  const readProvider = pickerProvider(network);
+  const isTsc = network === "tsc";
+  const cfg = window.TSC_DEPLOYMENT_MANIFEST;
+  const factoryAddress = isTsc ? cfg.contracts.factory : factory;
+  const nativeAddress = isTsc ? cfg.contracts.wrappedTC : nativeNUMN;
+  const f = new ethers.Contract(factoryAddress, isTsc ? TSC_FACTORY_ABI : FACTORY_ABI, readProvider);
   const total = Number(await f.allPairsLength());
-  const count = Math.min(total, 100);
+  const count = Math.min(total, 35);
+  const indices = Array.from({length: count}, (_, i) => total - count + i);
   const rows = [];
-
-  for (let i = 0; i < count; i++) {
-    try {
-      const pairAddress = await f.allPairs(i);
-      const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
-      const [t0, t1, reserves] = await Promise.all([
-        pair.token0(), pair.token1(), pair.getReserves()
-      ]);
-
-      const nativeIs0 = t0.toLowerCase() === nativeNUMN.toLowerCase();
-      const nativeIs1 = t1.toLowerCase() === nativeNUMN.toLowerCase();
-      if (!nativeIs0 && !nativeIs1) continue;
-
-      const tokenAddress = nativeIs0 ? t1 : t0;
-      const tokenReserve = nativeIs0 ? reserves[1] : reserves[0];
-      const numNReserve = nativeIs0 ? reserves[0] : reserves[1];
-      const meta = await tokenMeta(tokenAddress);
-      const price = poolPriceNumber(numNReserve, tokenReserve, meta.dec);
-
-      if (price > 0) savePriceSnapshot(tokenAddress, price);
-
-      rows.push({
-        pair: pairAddress,
-        token: tokenAddress,
-        symbol: meta.symbol,
-        name: meta.name,
-        decimals: meta.dec,
-        numNReserve,
-        tokenReserve,
-        price,
-        nativeIs0
-      });
-    } catch (e) {
-      console.warn("Skipping invalid pool while building price board:", e);
-    }
+  // Concurrent bounded reads reduce mobile RPC round trips without flooding public nodes.
+  for (let offset = 0; offset < indices.length; offset += 15) {
+    const batch = indices.slice(offset, offset + 15);
+    const results = await Promise.all(batch.map(async i => {
+      try {
+        const pairAddress = await f.allPairs(i);
+        const pair = new ethers.Contract(pairAddress, isTsc ? TSC_PAIR_ABI : PAIR_ABI, readProvider);
+        const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
+        const nativeIs0 = t0.toLowerCase() === nativeAddress.toLowerCase();
+        const nativeIs1 = t1.toLowerCase() === nativeAddress.toLowerCase();
+        if (!nativeIs0 && !nativeIs1) return null;
+        const tokenAddress = nativeIs0 ? t1 : t0;
+        const tokenReserve = nativeIs0 ? reserves[1] : reserves[0];
+        const nativeReserve = nativeIs0 ? reserves[0] : reserves[1];
+        const meta = await pickerTokenMeta(tokenAddress, readProvider);
+        const price = poolPriceNumber(nativeReserve, tokenReserve, meta.dec);
+        if (price > 0) savePriceSnapshot(`${network}:${tokenAddress}`, price);
+        return { pair: pairAddress, token: tokenAddress, symbol: meta.symbol, name: meta.name, decimals: meta.dec, numNReserve: nativeReserve, tokenReserve, price, nativeIs0, nativeSymbol: isTsc ? "TC" : "NUMN", network };
+      } catch (e) { console.debug("Skipping unreadable price pool", network, i, e); return null; }
+    }));
+    rows.push(...results.filter(Boolean));
   }
-
   rows.sort((a,b) => a.symbol.localeCompare(b.symbol));
+  priceRowsCache[network] = { at: Date.now(), rows };
   return rows;
 }
 
@@ -623,7 +618,7 @@ function renderPriceRows(rows) {
   const list = $("priceList");
   if (!list) return;
   if (!rows.length) {
-    list.innerHTML = `<div class="pool-empty"><b>No Native NUMN pools found</b><span>Create a real NUMN/token pool and add liquidity to establish an on-chain price.</span></div>`;
+    list.innerHTML = `<div class="pool-empty"><b>No ${priceNetwork === "tsc" ? "TC" : "NUMN"} pools found</b><span>Create a real ${priceNetwork === "tsc" ? "TC" : "NUMN"}/token pool and add liquidity to establish an on-chain price.</span></div>`;
     return;
   }
 
@@ -634,8 +629,8 @@ function renderPriceRows(rows) {
         <small>${escapeHtml(r.name)} · ${shortAddr(r.pair)}</small>
       </span>
       <span style="text-align:right">
-        <strong>${escapeHtml(formatPoolPrice(r.numNReserve, r.tokenReserve, r.decimals, 8))}</strong>
-        <small>${escapeHtml(fmt(ethers.formatEther(r.numNReserve), 4))} NUMN liquidity</small>
+        <strong>${escapeHtml(formatPoolPrice(r.numNReserve, r.tokenReserve, r.decimals, 8, r.nativeSymbol || "NUMN"))}</strong>
+        <small>${escapeHtml(fmt(ethers.formatEther(r.numNReserve), 4))} ${r.nativeSymbol || "NUMN"} liquidity</small>
       </span>
     </button>
   `).join("");
@@ -663,27 +658,28 @@ function renderSelectedPrice(rows) {
   }
 
   if (select && select.value !== row.token) select.value = row.token;
-  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8);
-  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain`;
-  renderPriceChart(loadPriceHistory(row.token), row.symbol);
+  $("selectedPrice").textContent = formatPoolPrice(row.numNReserve, row.tokenReserve, row.decimals, 8, row.nativeSymbol || "NUMN");
+  $("selectedPriceMeta").textContent = `${row.symbol} · Pool ${shortAddr(row.pair)} · live on-chain · ${row.nativeSymbol || "NUMN"}`;
+  renderPriceChart(loadPriceHistory(`${row.network || "numen"}:${row.token}`), row.symbol);
 }
 
-async function refreshPriceDashboard() {
+async function refreshPriceDashboard(network = priceNetwork) {
+  priceNetwork = network;
   const status = $("priceStatus");
-  if (status) status.textContent = "Reading live pool prices…";
+  if (status) status.textContent = `Reading live ${network === "tsc" ? "TC" : "NUMN"} pool prices…`;
   try {
-    const rows = await getNativePriceRows();
+    const rows = await getNativePriceRows(network);
     const select = $("priceToken");
     if (select) {
       const previous = select.value;
       select.innerHTML = rows.length
-        ? rows.map(r => `<option value="${escapeHtml(r.token)}">${escapeHtml(r.symbol)} — ${escapeHtml(formatPoolPrice(r.numNReserve, r.tokenReserve, r.decimals, 8))}</option>`).join("")
+        ? rows.map(r => `<option value="${escapeHtml(r.token)}">${escapeHtml(r.symbol)} — ${escapeHtml(formatPoolPrice(r.numNReserve, r.tokenReserve, r.decimals, 8, r.nativeSymbol || "NUMN"))}</option>`).join("")
         : `<option value="">No pools loaded</option>`;
       if (rows.some(r => r.token.toLowerCase() === previous.toLowerCase())) select.value = previous;
     }
     renderPriceRows(rows);
     await renderSelectedPrice(rows);
-    if (status) status.textContent = rows.length ? `${rows.length} live Native NUMN pool${rows.length === 1 ? "" : "s"} loaded.` : "No Native NUMN pools found.";
+    if (status) status.textContent = rows.length ? `${rows.length} live ${network === "tsc" ? "TC" : "NUMN"}/token pool${rows.length === 1 ? "" : "s"} loaded. Prices are pool-implied, not USD oracle prices.` : `No live ${network === "tsc" ? "TC" : "NUMN"} pools found.`;
   } catch (e) {
     if (status) status.textContent = `Price data unavailable: ${cleanRpcError(e)}`;
   }
@@ -782,14 +778,40 @@ async function connect() {
   }
 }
 
-async function assertNumenWalletNetwork() {
-  if (!injectedProvider?.request) throw new Error("Connect your wallet first.");
-  const chainHex = await injectedProvider.request({ method: "eth_chainId" });
-  const currentChain = Number(BigInt(chainHex));
-  if (currentChain !== chainId) {
-    signer = null;
-    throw new Error(`Transaction blocked: wallet chain changed to ${currentChain}. Numen Mainnet (${chainId}) is required.`);
+async function switchWalletChain(network) {
+  if (!injectedProvider?.request) {
+    const eth = await getInjectedProviderAsync();
+    if (!eth?.request) throw new Error("Connect an EVM wallet first.");
+    injectedProvider = eth;
+    const accounts = await eth.request({ method: "eth_requestAccounts" });
+    if (!Array.isArray(accounts) || !accounts.length || !ethers.isAddress(accounts[0])) throw new Error("Wallet account access was not approved.");
+    user = ethers.getAddress(accounts[0]);
   }
+  const isTsc = network === "tsc";
+  const wanted = isTsc ? Number(window.TSC_CHAIN_CONFIG.chainId) : Number(chainId);
+  const currentHex = await injectedProvider.request({ method: "eth_chainId" });
+  if (Number(BigInt(currentHex)) !== wanted) {
+    const chainHex = "0x" + wanted.toString(16);
+    try {
+      await injectedProvider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex }] });
+    } catch (e) {
+      if (e?.code !== 4902) throw e;
+      const params = isTsc
+        ? { chainId: chainHex, chainName: "TSC Mainnet", nativeCurrency: { name: "TTcoin", symbol: "TC", decimals: 18 }, rpcUrls: [window.TSC_CHAIN_CONFIG.rpc, window.TSC_CHAIN_CONFIG.fallbackRpc].filter(Boolean), blockExplorerUrls: [window.TSC_CHAIN_CONFIG.explorer] }
+        : { chainId: chainHex, chainName: chainName, nativeCurrency: { name: "Numen", symbol: "NUMN", decimals: 18 }, rpcUrls: [rpc], blockExplorerUrls: [explorer] };
+      await injectedProvider.request({ method: "wallet_addEthereumChain", params: [params] });
+      await injectedProvider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex }] });
+    }
+    // Rebuild ethers BrowserProvider + signer for the newly active wallet chain.
+    await connect();
+  }
+  const after = Number(BigInt(await injectedProvider.request({ method: "eth_chainId" })));
+  if (after !== wanted) throw new Error(`Wallet did not switch to ${isTsc ? "TSC" : "Numen"} Mainnet (${wanted}).`);
+  if (!signer || !user) await connect();
+}
+
+async function assertNumenWalletNetwork() {
+  await switchWalletChain("numen");
   if (!signer || !user) throw new Error("Connect your wallet first.");
 }
 
@@ -881,29 +903,30 @@ async function verifyTscDeployment() {
 }
 async function assertTscWalletNetwork() {
   const c = tscConfig();
-  if (!injectedProvider?.request) throw new Error("Connect your wallet first.");
-  const chainHex = await injectedProvider.request({ method: "eth_chainId" });
-  const currentChain = Number(BigInt(chainHex));
-  if (currentChain !== Number(c.chainId)) {
-    signer = null;
-    throw new Error(`Transaction blocked: select TSC Mainnet (${c.chainId}) manually in your wallet.`);
+  await switchWalletChain("tsc");
+  if (!tscDeploymentVerified) {
+    // Re-verify against the selected wallet RPC after switching networks.
+    tscDeploymentVerified = false;
+    await verifyTscDeployment();
+    tscDeploymentVerified = true;
+    signer = await provider.getSigner(user);
+    setTscReadOnlyMode(true, user);
   }
-  if (!tscDeploymentVerified) throw new Error("TSC deployment verification has not passed. Transactions are disabled.");
   if (!signer || !user) throw new Error("Connect your wallet first.");
 }
-async function tscGetPair(token) {
+async function tscGetPair(token, readProvider = provider) {
   const c = tscConfig();
-  return await tscFactory(provider).getPair(c.contracts.wrappedTC, token);
+  return await tscFactory(readProvider).getPair(c.contracts.wrappedTC, token);
 }
-async function tscReadPool(token) {
+async function tscReadPool(token, readProvider = provider) {
   if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
-  const pairAddress = await tscGetPair(token);
+  const pairAddress = await tscGetPair(token, readProvider);
   if (pairAddress === ethers.ZeroAddress) return null;
-  const code = await provider.getCode(pairAddress);
+  const code = await readProvider.getCode(pairAddress);
   if (!code || code === "0x") throw new Error("TSC Factory returned a pair without deployed bytecode.");
-  const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, provider);
+  const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, readProvider);
   const [t0, t1, reserves, totalSupply, meta] = await Promise.all([
-    pair.token0(), pair.token1(), pair.getReserves(), pair.totalSupply(), tokenMeta(token)
+    pair.token0(), pair.token1(), pair.getReserves(), pair.totalSupply(), pickerTokenMeta(token, readProvider)
   ]);
   const wtc = tscConfig().contracts.wrappedTC.toLowerCase();
   const nativeIs0 = t0.toLowerCase() === wtc;
@@ -914,10 +937,12 @@ async function tscReadPool(token) {
     token0: t0,
     token1: t1,
     numN: nativeIs0 ? reserves[0] : reserves[1],
+    nativeReserve: nativeIs0 ? reserves[0] : reserves[1],
     tokenReserve: tokenIs0 ? reserves[0] : reserves[1],
     lpSupply: totalSupply,
     symbol: meta.symbol,
     decimals: meta.dec,
+    meta,
     nativeSymbol: "TC"
   };
 }
@@ -1071,22 +1096,26 @@ async function tokenMeta(token) {
 }
 
 async function refreshBalances() {
-  if (!provider || !user) return;
-  const bal = await provider.getBalance(user);
-  const nativeSymbol = activeNetworkMode === "tsc" ? "TC" : "NUMN";
+  if (!user) return;
+  const network = activeNetworkMode === "tsc" || activeNetworkMode === "tsc-readonly" ? "tsc" : "numen";
+  const readProvider = pickerProvider(network);
+  const bal = await readProvider.getBalance(user);
+  const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
   $("walletBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} ${nativeSymbol}`;
   $("nativeBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} ${nativeSymbol}`;
 }
 
 async function refreshTokenBalance() {
-  if (!provider || !user) return;
+  if (!user) return;
+  const network = tokenPickerState.selectedTokenNetwork || tokenPickerState.network || "numen";
+  const readProvider = pickerProvider(network);
   const token = $("token")?.value.trim();
   if (!token || !ethers.isAddress(token)) {
     $("tokenBalance").textContent = "—";
     return;
   }
   try {
-    const m = await tokenMeta(token);
+    const m = await pickerTokenMeta(token, readProvider);
     const b = await m.c.balanceOf(user);
     $("tokenBalance").textContent = `${fmt(ethers.formatUnits(b, m.dec), 5)} ${m.symbol}`;
     $("tokenName").textContent = `${m.name} · ${m.dec} decimals`;
@@ -1286,7 +1315,8 @@ async function renderPool(token) {
 }
 async function quoteSwap() {
   const selectedNetwork = tokenPickerState.selectedTokenNetwork || tokenPickerState.network || "numen";
-  const readProvider = selectedNetwork === "tsc" ? pickerProvider("tsc") : (provider || pickerProvider("numen"));
+  lastQuote = null;
+  const readProvider = pickerProvider(selectedNetwork);
   if (!readProvider) return;
   if (selectedNetwork === "tsc") {
     const token = $("token").value.trim();
@@ -1294,7 +1324,10 @@ async function quoteSwap() {
     if (!ethers.isAddress(token) || !amount || Number(amount) <= 0) { lastQuote = null; $("quoteOut").textContent = "—"; $("minimumReceived").textContent = "—"; return; }
     try {
       const cfg = tscConfig();
-      const m = await pickerTokenMeta(token, readProvider);
+      const pool = await tscReadPool(token, readProvider);
+      if (!pool) throw new Error("No TSC TC/token pool exists. Create the pool and add liquidity first.");
+      if (pool.nativeReserve <= 0n || pool.tokenReserve <= 0n) throw new Error("TSC pool exists but has zero usable liquidity.");
+      const m = pool.meta;
       const router = new ethers.Contract(cfg.contracts.router, TSC_ROUTER_ABI, readProvider);
       let rawIn, out, outDecimals;
       if (swapMode === "buy") {
@@ -1313,11 +1346,11 @@ async function quoteSwap() {
       const min = minAfterSlippage(out);
       $("minimumReceived").textContent = `${fmt(ethers.formatUnits(min, outDecimals), 6)} ${swapMode === "buy" ? m.symbol : "TC"}`;
       lastQuote = { out, min, meta: m, network: "tsc" };
-    } catch (e) { lastQuote = null; $("quoteOut").textContent = "No live TSC quote"; $("minimumReceived").textContent = "—"; }
+    } catch (e) { lastQuote = null; $("quoteOut").textContent = "Quote unavailable"; $("minimumReceived").textContent = cleanRpcError(e); }
     return;
   }
-  if (selectedNetwork !== "numen" || activeNetworkMode !== "numen") {
-    lastQuote = null; $("quoteOut").textContent = "Connect wallet to Numen for a transaction quote"; $("minimumReceived").textContent = "—"; return;
+  if (selectedNetwork !== "numen") {
+    lastQuote = null; $("quoteOut").textContent = "Select a supported network"; $("minimumReceived").textContent = "—"; return;
   }
   const token = $("token").value.trim();
   const amount = $("swapAmount").value.trim();
@@ -1329,8 +1362,8 @@ async function quoteSwap() {
   }
 
   try {
-    const m = await tokenMeta(token);
-    const router = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+    const m = await pickerTokenMeta(token, readProvider);
+    const router = new ethers.Contract(nativeRouter, ROUTER_ABI, readProvider);
     let rawIn;
     let out;
     let outDecimals;
@@ -1407,8 +1440,9 @@ async function executeSwap() {
         const raw = ethers.parseEther(amount);
         const bal = await provider.getBalance(user);
         if (bal < raw) throw new Error("Insufficient TC balance for this swap.");
-        const pair = await tscGetPair(token);
-        if (pair === ethers.ZeroAddress) throw new Error("No TC/token pool exists. Create the pool and add liquidity first.");
+        const pool = await tscReadPool(token, provider);
+        if (!pool) throw new Error("No TC/token pool exists. Create the pool and add liquidity first.");
+        if (pool.nativeReserve <= 0n || pool.tokenReserve <= 0n) throw new Error("TC/token pool has no usable liquidity. Add liquidity before swapping.");
         const net = raw - raw * 5n / 10000n;
         const out = await routerRead.quote(net, cfg.contracts.wrappedTC, token);
         if (out <= 0n) throw new Error("TSC pool has no usable liquidity.");
@@ -1426,8 +1460,9 @@ async function executeSwap() {
         const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
         const bal = await tokenC.balanceOf(user);
         if (bal < raw) throw new Error(`Insufficient ${meta.symbol} balance.`);
-        const pair = await tscGetPair(token);
-        if (pair === ethers.ZeroAddress) throw new Error("No TC/token pool exists for this token.");
+        const pool = await tscReadPool(token, provider);
+        if (!pool) throw new Error("No TC/token pool exists for this token.");
+        if (pool.nativeReserve <= 0n || pool.tokenReserve <= 0n) throw new Error("TC/token pool has no usable liquidity. Add liquidity before swapping.");
         const net = raw - raw * 5n / 10000n;
         const out = await routerRead.quote(net, token, cfg.contracts.wrappedTC);
         if (out <= 0n) throw new Error("TSC pool has no usable liquidity.");
@@ -1630,10 +1665,13 @@ function cleanRpcError(error) {
     error?.message ||
     String(error);
 
+  if (/missing revert data|could not coalesce error/i.test(msg)) {
+    return "The RPC returned no revert reason. The DEX blocked the transaction at preflight. Check the selected chain, router deployment, token address, pool reserves, token balance and approval. Try the other RPC endpoint if the problem persists.";
+  }
   if (/execution reverted/i.test(msg)) {
     const match = msg.match(/execution reverted(?::\s*([^\n]+))?/i);
     if (match?.[1]) return match[1].trim();
-    return "Contract execution reverted. See the live preflight details below.";
+    return "Contract execution reverted. Check pool reserves, token restrictions, balance, allowance and slippage.";
   }
   return msg;
 }
@@ -2310,7 +2348,7 @@ async function removeLiquidity() {
 
 
 // Read-only token discovery. Token browsing is independent from wallet connection.
-const tokenPickerState = { network: "numen", selectedTokenNetwork: "numen", rows: [], loading: false, providers: {} };
+const tokenPickerState = { network: "numen", selectedTokenNetwork: "numen", rows: [], loading: false, providers: {}, cache: {} };
 function pickerProvider(network) {
   if (network === "numen") {
     if (!tokenPickerState.providers.numen) tokenPickerState.providers.numen = new ethers.JsonRpcProvider(
@@ -2342,6 +2380,8 @@ async function pickerTokenMeta(token, readProvider) {
   return { c, dec, symbol: String(symbol).slice(0, 24), name: String(name).slice(0, 64), logoURI: typeof candidateLogo === "string" && /^https:\/\//i.test(candidateLogo) ? candidateLogo : "" };
 }
 async function discoverPickerTokens(network) {
+  const cached = tokenPickerState.cache[network];
+  if (cached && Date.now() - cached.at < 60_000) return cached.rows;
   const readProvider = pickerProvider(network);
   const cfg = network === "tsc" ? window.TSC_DEPLOYMENT_MANIFEST : null;
   const factoryAddress = network === "tsc" ? cfg.contracts.factory : factory;
@@ -2350,10 +2390,10 @@ async function discoverPickerTokens(network) {
   const count = Number(await f.allPairsLength());
   const rows = [];
   // Bound RPC work on very large factories; the newest pools are the most useful.
-  const start = Math.max(0, count - 500);
+  const start = Math.max(0, count - 120);
   const seen = new Set();
-  for (let batchEnd = count - 1; batchEnd >= start; batchEnd -= 20) {
-    const indices = Array.from({ length: Math.min(20, batchEnd - start + 1) }, (_, j) => batchEnd - j);
+  for (let batchEnd = count - 1; batchEnd >= start; batchEnd -= 30) {
+    const indices = Array.from({ length: Math.min(30, batchEnd - start + 1) }, (_, j) => batchEnd - j);
     const addresses = await Promise.all(indices.map(i => f.allPairs(i).catch(() => null)));
     const candidates = await Promise.all(addresses.map(async (pairAddress, j) => {
       if (!pairAddress) return null;
@@ -2375,12 +2415,13 @@ async function discoverPickerTokens(network) {
     rows.push(...candidates.filter(Boolean));
   }
   rows.sort((a, b) => a.nativeReserve === b.nativeReserve ? a.symbol.localeCompare(b.symbol) : (a.nativeReserve > b.nativeReserve ? -1 : 1));
+  tokenPickerState.cache[network] = { at: Date.now(), rows };
   return rows;
 }
 function tokenRowHtml(row) {
   const initial = (row.symbol || row.name || "?").trim().slice(0, 1).toUpperCase();
   const address = escapeHtml(row.address);
-  const icon = row.logoURI ? `<img class="token-icon token-logo" src="${escapeHtml(row.logoURI)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'">` : "";
+  const icon = row.logoURI ? `<img class="token-icon token-logo" src="${escapeHtml(row.logoURI)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'">` : "";
   return `<button type="button" class="token-row" data-token-address="${address}">${icon}<span class="token-icon token-fallback" style="${row.logoURI ? "display:none" : ""}">${escapeHtml(initial)}</span><span><b>${escapeHtml(row.symbol)}</b><small>${escapeHtml(row.name)} · ${shortAddr(row.address)}</small></span><span class="token-balance" data-picker-balance="${address}"></span></button>`;
 }
 function renderTokenPickerList() {
@@ -2391,9 +2432,10 @@ function renderTokenPickerList() {
   list.innerHTML = rows.length ? `<div class="token-picker-section">${q ? "Search results" : "Available pools · highest native liquidity first"}</div>${rows.map(tokenRowHtml).join("")}` : `<div class="token-empty">${tokenPickerState.loading ? "Loading pool tokens…" : "No matching live-liquidity token found. You can paste a token contract address below the swap panel."}</div>`;
   list.querySelectorAll("[data-token-address]").forEach(button => button.addEventListener("click", () => selectSwapToken(button.dataset.tokenAddress)));
   if (user && provider && ((activeNetworkMode === "numen" && tokenPickerState.network === "numen") || (activeNetworkMode === "tsc" && tokenPickerState.network === "tsc"))) {
-    rows.forEach(async row => {
+    rows.slice(0, 25).forEach(async row => {
       try {
-        const c = new ethers.Contract(row.address, ERC20_ABI, provider);
+        const balanceProvider = pickerProvider(tokenPickerState.network);
+        const c = new ethers.Contract(row.address, ERC20_ABI, balanceProvider);
         const bal = await c.balanceOf(user);
         const target = list.querySelector(`[data-picker-balance="${row.address}"]`);
         if (target) target.textContent = `${fmt(ethers.formatUnits(bal, row.decimals), 4)} ${row.symbol}`;
@@ -2403,6 +2445,14 @@ function renderTokenPickerList() {
 }
 async function loadTokenPicker(network = tokenPickerState.network) {
   tokenPickerState.network = network;
+  const cached = tokenPickerState.cache[network];
+  if (cached && Date.now() - cached.at < 60_000) {
+    tokenPickerState.rows = cached.rows;
+    tokenPickerState.loading = false;
+    document.querySelectorAll("[data-token-network]").forEach(b => b.classList.toggle("active", b.dataset.tokenNetwork === network));
+    renderTokenPickerList();
+    return;
+  }
   tokenPickerState.loading = true;
   document.querySelectorAll("[data-token-network]").forEach(b => b.classList.toggle("active", b.dataset.tokenNetwork === network));
   $("tokenPickerList").innerHTML = `<div class="token-empty">Loading ${network === "tsc" ? "TSC" : "Numen"} live pool tokens…</div>`;
@@ -2448,7 +2498,7 @@ async function selectSwapToken(address) {
     $("tokenName").textContent = `${meta.name} · ${meta.dec} decimals`;
     closeTokenPicker();
     if (network === "tsc") {
-      setStatus("TSC token selected. Live TC/token quote will load when a pool exists; wallet must be on TSC to trade.", "ok");
+      setStatus("TSC token selected. Live TC/token quote is read from TSC RPC. The wallet will request a TSC network switch only when you submit a transaction.", "ok");
       await quoteSwap();
       return;
     }
@@ -2487,22 +2537,16 @@ async function selectDexNetwork(network) {
   $("createPool").textContent = `Create Native ${nativeSymbol} / Token Pool`;
   $("liqNumN").placeholder = `${nativeSymbol} amount`;
   $("reserveNumN").previousElementSibling.textContent = `${nativeSymbol} reserve`;
-  if (user && injectedProvider?.request) {
-    const wanted = network === "tsc" ? 330844 : 32026;
-    const current = Number(BigInt(await injectedProvider.request({ method: "eth_chainId" }).catch(() => "0x0")));
-    if (current !== wanted) {
-      try { await injectedProvider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x" + wanted.toString(16) }] }); }
-      catch (e) {
-        if (e?.code === 4902) {
-          const params = network === "tsc"
-            ? { chainId: "0x50c5c", chainName: "TSC Mainnet", nativeCurrency: { name: "TTcoin", symbol: "TC", decimals: 18 }, rpcUrls: ["https://mainnet-rpc.tscscan.com", "https://330844.rpc.thirdweb.com"], blockExplorerUrls: ["https://tscscan.com"] }
-            : { chainId: "0x7d1a", chainName: "Numen Mainnet", nativeCurrency: { name: "Numen", symbol: "NUMN", decimals: 18 }, rpcUrls: ["https://rpc.numen-network.org"], blockExplorerUrls: ["https://explorer.numen-network.org"] };
-          await injectedProvider.request({ method: "wallet_addEthereumChain", params: [params] });
-        } else throw e;
-      }
-      await connect();
-    } else if (network === "tsc" && activeNetworkMode !== "tsc") await connect();
-    else if (network === "numen" && activeNetworkMode !== "numen") await connect();
+  // Browsing is read-only and can use both public RPCs simultaneously.
+  // The wallet is switched only when the user actually submits a transaction.
+  activeNetworkMode = network;
+  const currency = $("priceNativeCurrency"); if (currency) currency.textContent = network === "tsc" ? "TC" : "NUMN";
+  if (network === "tsc") {
+    const read = pickerProvider("tsc");
+    try { await read.getBlockNumber(); } catch (e) { setStatus(`TSC read RPC unavailable: ${cleanRpcError(e)}`, "error"); }
+  } else {
+    const read = pickerProvider("numen");
+    try { await read.getBlockNumber(); } catch (e) { setStatus(`Numen read RPC unavailable: ${cleanRpcError(e)}`, "error"); }
   }
   await loadTokenPicker(network);
   await quoteSwap();
@@ -2510,10 +2554,27 @@ async function selectDexNetwork(network) {
 
 async function probeRpcHealth() {
   const el = $("rpcHealth"); if (!el) return;
-  const checks = await Promise.all([
-    ["Numen", () => pickerProvider("numen").getBlockNumber()],
-    ["TSC", () => pickerProvider("tsc").getBlockNumber()]
-  ].map(async ([name, fn]) => { try { const block = await fn(); return `${name}: live · #${block}`; } catch (e) { return `${name}: unavailable`; } }));
+  const probe = async (name, network) => {
+    const started = performance.now();
+    try {
+      const block = await pickerProvider(network).getBlockNumber();
+      return `${name}: live · #${block} · ${Math.round(performance.now() - started)} ms`;
+    } catch (primaryError) {
+      if (network === "tsc") {
+        const fallbackUrl = window.TSC_CHAIN_CONFIG?.fallbackRpc || window.TSC_DEPLOYMENT_MANIFEST?.network?.rpc;
+        if (fallbackUrl && fallbackUrl !== window.TSC_CHAIN_CONFIG?.rpc) {
+          try {
+            const fallback = new ethers.JsonRpcProvider(fallbackUrl, { name: "tsc-mainnet-fallback", chainId: 330844 }, { staticNetwork: true, batchMaxCount: 1 });
+            const block = await fallback.getBlockNumber();
+            tokenPickerState.providers.tsc = fallback;
+            return `TSC: live fallback · #${block} · ${Math.round(performance.now() - started)} ms`;
+          } catch (fallbackError) { return `TSC: unavailable (${cleanRpcError(fallbackError)})`; }
+        }
+      }
+      return `${name}: unavailable (${cleanRpcError(primaryError)})`;
+    }
+  };
+  const checks = await Promise.all([probe("Numen", "numen"), probe("TSC", "tsc")]);
   el.textContent = checks.join("  |  ");
   el.classList.toggle("error", checks.some(x => x.includes("unavailable")));
 }
@@ -2565,7 +2626,7 @@ async function init() {
   if (!priceTimer) {
     priceTimer = setInterval(() => {
       const view = $("pricesView");
-      if (view?.classList.contains("active")) refreshPriceDashboard();
+      if (view?.classList.contains("active") && !document.hidden) refreshPriceDashboard(priceNetwork);
     }, 30_000);
   }
 
@@ -2616,10 +2677,18 @@ async function init() {
     await refreshPoolOverview();
     await renderPool($("poolToken").value.trim());
   });
-  $("refreshPrices").addEventListener("click", refreshPriceDashboard);
+  $("refreshPrices").addEventListener("click", () => { delete priceRowsCache[priceNetwork]; refreshPriceDashboard(priceNetwork); });
+  document.querySelectorAll("[data-price-network]").forEach(b => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-price-network]").forEach(x => x.classList.toggle("active", x === b));
+    const n = b.dataset.priceNetwork;
+    const label = n === "tsc" ? "TC" : "NUMN";
+    const title = $("allPoolPricesTitle"); if (title) title.textContent = `All Native ${label} Pool Prices`;
+    const currency = $("priceNativeCurrency"); if (currency) currency.textContent = label;
+    refreshPriceDashboard(n);
+  }));
   $("priceToken").addEventListener("change", async () => {
     try {
-      const rows = await getNativePriceRows();
+      const rows = await getNativePriceRows(priceNetwork);
       renderSelectedPrice(rows);
     } catch (e) {
       setPriceStatus(`Price data unavailable: ${cleanRpcError(e)}`);
@@ -2644,18 +2713,18 @@ async function init() {
   });
 
   $("buyMax").addEventListener("click", async () => {
-    if (!provider || !user) return;
-    const b = await provider.getBalance(user);
+    if (!user) return;
+    const b = await pickerProvider(tokenPickerState.selectedTokenNetwork || "numen").getBalance(user);
     $("swapAmount").value = ethers.formatEther(b * 98n / 100n);
     quoteSwap();
   });
 
   $("tokenMax").addEventListener("click", async () => {
-    if (!provider || !user) return;
+    if (!user) return;
     const token = $("token").value.trim();
     if (!ethers.isAddress(token)) return;
     try {
-      const m = await tokenMeta(token);
+      const m = await pickerTokenMeta(token, pickerProvider(tokenPickerState.selectedTokenNetwork || "numen"));
       const b = await m.c.balanceOf(user);
       $("swapAmount").value = ethers.formatUnits(b, m.dec);
       quoteSwap();

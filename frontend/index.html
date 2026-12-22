@@ -205,6 +205,17 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
 .token-picker-hint{font-size:11px;color:var(--muted);margin:8px 2px 0}.token-contract-entry{display:flex;gap:8px;margin-top:10px}.token-contract-entry input{min-width:0;flex:1}.token-contract-entry button{border:1px solid var(--line);border-radius:12px;background:#24283a;color:#fff;padding:0 12px;font-weight:800}
 @media(max-width:650px){.swap-details{grid-template-columns:1fr 1fr}.swap-detail{padding:10px}.swap-detail strong{font-size:12px}}
 
+
+/* Mobile performance: reduce expensive blur/shadow/compositing on lower-power phones. */
+@media (max-width: 760px) {
+ html { scroll-behavior: auto; }
+ .nav, .tabs, .card, .wallet button, .ghost { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+ .card { box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+ .swapbox, .navtab, .card { transition: none !important; }
+ body:before { display: none; }
+ .view:not(.active) { content-visibility: hidden; }
+}
+
 </style>
 </head>
 <body>
@@ -334,10 +345,11 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
   <div class="sectionhead">
    <div>
     <h2 style="margin:0">Coin Prices</h2>
-    <div class="small" style="color:#777d90;margin-top:4px">Live prices + real on-chain candlestick history from Native NUMN pool reserves</div>
+    <div class="small" style="color:#777d90;margin-top:4px">Live pool-implied prices from Numen and TSC on-chain reserves</div>
    </div>
    <button id="refreshPrices" class="secondary">↻ Refresh</button>
   </div>
+  <div class="token-network-tabs" style="margin-top:12px"><button type="button" data-price-network="numen" class="active">Numen · NUMN</button><button type="button" data-price-network="tsc">TSC · TC</button></div>
   <div id="priceStatus" class="status" style="margin-top:8px">Loading live pool prices…</div>
 
   <div class="price-grid">
@@ -353,7 +365,7 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
      </select>
     </div>
     <div id="priceChart" style="margin-top:12px"></div>
-    <div class="price-note">Price = NUMN reserve ÷ token reserve, adjusted for token decimals. Candles are built from real on-chain Pair Sync events; no synthetic market data is displayed.</div>
+    <div class="price-note">Price = selected native-coin reserve ÷ token reserve, adjusted for token decimals. These are live pool-implied prices, not USD prices or guaranteed market valuations.</div>
    </div>
 
    <div>
@@ -362,14 +374,14 @@ main{max-width:1180px;margin:auto;padding:35px 16px 90px;position:relative;z-ind
      <div class="metric"><span>Network</span><strong>Numen + TSC</strong></div>
      <div class="metric"><span>Chain ID</span><strong>32026 / 330844</strong></div>
      <div class="metric"><span>Price source</span><strong>On-chain pools</strong></div>
-     <div class="metric"><span>Currency</span><strong>NUMN</strong></div>
-     <div class="notice">External market price feeds are not used when they do not provide a verified NUMN market price. CoinGecko currently marks NUMN as preview-only, so this DEX shows pool-implied prices instead.</div>
+     <div class="metric"><span>Currency</span><strong id="priceNativeCurrency">NUMN / TC</strong></div>
+     <div class="notice">Prices are read directly from verified on-chain liquidity pools. USD prices are not shown unless a reliable external market or oracle feed is available.</div>
     </div>
    </div>
   </div>
 
   <div class="sectionhead" style="margin-top:20px">
-   <div><h3 style="margin:0">All Native NUMN Pool Prices</h3><div class="small" style="color:#777d90;margin-top:4px">Current on-chain price for every discovered NUMN/token pool</div></div>
+   <div><h3 style="margin:0" id="allPoolPricesTitle">All Native NUMN Pool Prices</h3><div class="small" style="color:#777d90;margin-top:4px">Current on-chain prices for discovered pools on the selected network</div></div>
   </div>
   <div id="priceList" class="price-list"></div>
  </div>
