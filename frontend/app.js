@@ -73,6 +73,7 @@ let user = null;
 let activeNetworkMode = "numen";
 
 let tscDeploymentVerified = false;
+let tscVerifyReason = "";
 function setTscReadOnlyMode(enabled, account = null) {
   activeNetworkMode = enabled ? (tscDeploymentVerified ? "tsc" : "tsc-readonly") : "numen";
   const liquidityButtons = ["createPool", "addLiquidity", "removeLiquidity"];
@@ -90,6 +91,8 @@ function setTscReadOnlyMode(enabled, account = null) {
         ? "<strong>TSC Mainnet verified.</strong> TC/token swaps and TSC liquidity actions are enabled after live bytecode and router-state checks."
         : "<strong>TSC Mainnet detected.</strong> Liquidity transactions are locked because live deployment verification did not pass. Do not deposit funds.")
       : "";
+    // textContent: the reason comes from an RPC, so never parse it as HTML.
+    if (enabled && !tscDeploymentVerified && tscVerifyReason) notice.append(` Reason: ${tscVerifyReason}`);
   }
   if (enabled) {
     user = account;
@@ -908,7 +911,27 @@ function tscFactory(signerOrProvider = provider) {
   const c = tscConfig();
   return new ethers.Contract(c.contracts.factory, TSC_FACTORY_ABI, signerOrProvider);
 }
+// A wallet RPC fault must not lock TSC: retry the same checks on the public
+// RPCs. A real bytecode or router-state mismatch is final and is never retried.
 async function verifyTscDeployment() {
+  const c = tscConfig();
+  const readers = [() => provider, () => new ethers.JsonRpcProvider(c.rpc), () => new ethers.JsonRpcProvider(c.fallbackRpc)];
+  let last;
+  for (const reader of readers) {
+    try {
+      await verifyTscWith(reader());
+      tscVerifyReason = "";
+      return true;
+    } catch (error) {
+      last = error;
+      tscVerifyReason = String(error?.shortMessage || error?.message || error).slice(0, 160);
+      if (/mismatch|does not match|No deployed bytecode|Invalid TSC|manifest is not loaded/i.test(tscVerifyReason)) break;
+    }
+  }
+  throw last;
+}
+
+async function verifyTscWith(reader) {
   const c = tscConfig();
   const manifest = window.TSC_DEPLOYMENT_MANIFEST;
   if (!manifest?.runtimeCodeHashes) {
@@ -921,7 +944,7 @@ async function verifyTscDeployment() {
   };
   for (const [key, address] of Object.entries(addresses)) {
     if (!ethers.isAddress(address)) throw new Error(`Invalid TSC ${key} address.`);
-    const code = await provider.getCode(address);
+    const code = await reader.getCode(address);
     if (!code || code === "0x") throw new Error(`No deployed bytecode at TSC ${key} address.`);
     const actual = ethers.keccak256(code).toLowerCase();
     const expected = String(manifest.runtimeCodeHashes[key] || "").toLowerCase();
@@ -929,7 +952,7 @@ async function verifyTscDeployment() {
       throw new Error(`TSC ${key} runtime bytecode hash mismatch. Liquidity writes remain disabled.`);
     }
   }
-  const r = tscRouter(provider);
+  const r = tscRouter(reader);
   const [factoryAddress, wtcAddress, feeRecipientAddress] = await Promise.all([
     r.factory(), r.wtc(), r.feeRecipient()
   ]);
@@ -1508,6 +1531,35 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   return lines.join("\n");
 }
 
+// Step-by-step probes of a native sell. pair.swap() sends NUMN out before it
+// checks the input, so "INSUFFICIENT_INPUT_AMOUNT" means that transfer worked.
+async function diagnoseNumenSell({ token, pair, received }) {
+  const reader = new ethers.JsonRpcProvider(rpc);
+  const abi = new ethers.Interface([
+    "function swap(uint256,uint256,address)", "function token0() view returns(address)",
+    "function transfer(address,uint256) returns(bool)", "function transferFrom(address,address,uint256) returns(bool)"
+  ]);
+  const why = (e) => String(e?.reason || e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 90);
+  const lines = [];
+  const check = async (label, from, to, name, args) => {
+    try {
+      await reader.call({ from, to, data: abi.encodeFunctionData(name, args) });
+      lines.push(`${label}: OK`);
+    } catch (e) { lines.push(`${label}: ${why(e)}`); }
+  };
+  try {
+    const token0 = abi.decodeFunctionResult("token0", await reader.call({ to: pair, data: abi.encodeFunctionData("token0") }))[0];
+    const nativeFirst = token0.toLowerCase() === nativeNUMN.toLowerCase();
+    const out = nativeFirst ? [1n, 0n] : [0n, 1n];
+    await check("S1 token to pair", nativeRouter, token, "transferFrom", [user, pair, received]);
+    await check("S2 pair.swap to router", user, pair, "swap", [...out, nativeRouter]);
+    await check("S3 pair.swap to you", user, pair, "swap", [...out, user]);
+    await check("S4 0x0802 pair to router", pair, nativeNUMN, "transfer", [nativeRouter, 1n]);
+    await check("S5 0x0802 pair to you", pair, nativeNUMN, "transfer", [user, 1n]);
+  } catch (e) { lines.push(`Checks stopped: ${why(e)}`); }
+  return lines.join("\n");
+}
+
 // Read-only checks for a failed approval. Nothing here sends a transaction.
 async function diagnoseApproval(token, raw) {
   const why = (e) => String(e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 120);
@@ -1702,11 +1754,19 @@ async function executeSwap() {
       }
 
       step = "swap preflight";
-      const gasLimit = await realSafeGasLimit(
+      let gasLimit;
+      try {
+        gasLimit = await realSafeGasLimit(
         router,
         "swapExactTokensForNUMN",
         [raw, min, token, user, expiry]
       );
+      } catch (error) {
+        setStatus("Swap preflight failed. Running checks…");
+        const report = await diagnoseNumenSell({ token, pair, received: net });
+        setStatus(`Swap preflight failed.\n${report}`, "error");
+        return;
+      }
 
       setStatus(`Live preflight passed. Estimated gas ${gasLimit.toString()}. Confirm ${m.symbol} → NUMN swap in your wallet…`);
       step = "wallet transaction";
