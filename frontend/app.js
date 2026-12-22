@@ -1542,15 +1542,23 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
     const nativeIs0 = t0.toLowerCase() === nativeNUMN.toLowerCase();
     return `NUMN ${reserves[nativeIs0 ? 0 : 1]}/${nativeBal}, token ${reserves[nativeIs0 ? 1 : 0]}/${tokenBal}`;
   });
-  await check("4 send NUMN to pair", () => call({ to: pair, value: net }));
+  // Numen native NUMN is an ERC-20-compatible precompile at 0x0802,
+  // not an ordinary payable EVM coin at the pair address. A raw value call
+  // to the pair is not a valid test of NUMN funding and produced a misleading
+  // failure in the previous diagnostic.
+  const nativeTransferData = new ethers.Interface(NATIVE_ERC20_ABI)
+    .encodeFunctionData("transfer", [pair, net]);
+  await check("4 user 0x0802 NUMN transfer to pair (isolated eth_call)",
+    () => call({ to: nativeNUMN, data: nativeTransferData }));
   if (fee > 0n) {
     const data = new ethers.Interface(NATIVE_ERC20_ABI).encodeFunctionData("transfer", [feeRecipient, fee]);
-    await check("5 fee transfer 0x0802", () => call({ to: nativeNUMN, data }));
+    await check("5 fee transfer 0x0802 (isolated eth_call)", () => call({ to: nativeNUMN, data }));
   }
-  await check("6 swap, min=0", () => call({ to: nativeRouter, value: raw, data: swapData(0n) }));
-  await check("7 swap, public RPC", () => call({ to: nativeRouter, value: raw, data: swapData(min) }, new ethers.JsonRpcProvider(rpc)));
-  // Zero-value empty call: fails when the pair has no receive() or fallback().
-  await check("8 empty call to pair", () => call({ to: pair, value: 0n }));
+  // This is the authoritative end-to-end preflight: msg.value enters the
+  // deployed router, which must transfer native NUMN from its own execution
+  // context to the pair, calculate output, and execute pair.swap atomically.
+  await check("6 complete router swap, min=0", () => call({ to: nativeRouter, value: raw, data: swapData(0n) }));
+  await check("7 complete router swap, selected RPC", () => call({ to: nativeRouter, value: raw, data: swapData(min) }, new ethers.JsonRpcProvider(rpc)));
   return lines.join("\n");
 }
 
