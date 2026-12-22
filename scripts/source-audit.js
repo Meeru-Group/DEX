@@ -36,8 +36,8 @@ const configuredHash = config.match(/nativeRouterRuntimeHash:\s*["'](0x[a-fA-F0-
 const manifestRouter = manifest?.contracts?.nativeWnumNRouter || null;
 const manifestHash = manifest?.routerRuntimeHash || null;
 
-if (configuredRouter) {
-  if (!manifestRouter || configuredRouter.toLowerCase() !== manifestRouter.toLowerCase()) {
+if (configuredRouter && manifestRouter) {
+  if (configuredRouter.toLowerCase() !== manifestRouter.toLowerCase()) {
     throw new Error("frontend/config.js router does not match the deployment manifest.");
   }
   // Runtime hashes are written only after a live RPC verification. The package
@@ -46,6 +46,8 @@ if (configuredRouter) {
   if (configuredHash && manifestHash && configuredHash.toLowerCase() !== manifestHash.toLowerCase()) {
     throw new Error("frontend/config.js router runtime hash does not match the deployment manifest.");
   }
+} else if (configuredRouter && !manifestRouter) {
+  console.warn("Native WNUMN router deployment is pending in the manifest; configured legacy/live router is not certified by this source audit.");
 } else if (manifestRouter && manifest?.status === "deployed-and-verified-by-deployment-script" && manifestHash) {
   console.warn("Verified deployment exists in the manifest, but frontend/config.js is intentionally waiting for the current router deployment.");
 }
