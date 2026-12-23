@@ -1530,6 +1530,43 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   const codeSize = async (address) => `${((await provider.getCode(address)).length - 2) / 2} bytes`;
   const swapData = (minOut) => new ethers.Interface(ROUTER_ABI).encodeFunctionData("swapExactNUMNForTokens", [minOut, token, user, expiry]);
 
+  // The three router addresses recorded in this repository are not interchangeable:
+  // 2c8e... is the legacy WNUMN deployment, 6b1f... is the recorded native-NUMN
+  // deployment, and 9159... is the currently configured dual native/WNUMN router.
+  // Audit them read-only; never silently change the active router.
+  const candidates = [
+    ["configured 9159", nativeRouter],
+    ["recorded native 6b1f", "0x6b1f4f97dca2909cac79564f7a9625c6427676db"],
+    ["legacy WNUMN 2c8e", "0x2c8e3027508EFd1eb7D753E0Aa26bD952Ea3960"]
+  ];
+  for (const [label, address] of candidates) {
+    await check(`router audit ${label}`, async () => {
+      const code = await provider.getCode(address);
+      if (!code || code === "0x") return "NO CODE";
+      const c = new ethers.Contract(address, ROUTER_STATE_ABI, provider);
+      const state = await Promise.allSettled([c.factory(), c.nativeNUMN(), c.wnumN(), c.feeRecipient()]);
+      const values = state.map((x) => x.status === "fulfilled" ? String(x.value) : "unsupported");
+      return `${(code.length - 2) / 2} bytes; factory/native/WNUMN/fee=${values.join("/")}`;
+    });
+  }
+
+  await check("wallet native NUMN balance", async () => {
+    const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, provider);
+    const [precompileBalance, evmBalance] = await Promise.all([
+      native.balanceOf(user), provider.getBalance(user)
+    ]);
+    return `0x0802=${ethers.formatEther(precompileBalance)} NUMN; EVM=${ethers.formatEther(evmBalance)} NUMN; swap value=${ethers.formatEther(raw)} NUMN`;
+  });
+  await check("wallet has enough NUMN for swap value", async () => {
+    const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, provider);
+    const [precompileBalance, evmBalance] = await Promise.all([
+      native.balanceOf(user), provider.getBalance(user)
+    ]);
+    if (precompileBalance < raw) throw new Error(`0x0802 balance ${ethers.formatEther(precompileBalance)} is below required ${ethers.formatEther(raw)} NUMN`);
+    if (evmBalance < raw) throw new Error(`EVM balance ${ethers.formatEther(evmBalance)} is below msg.value ${ethers.formatEther(raw)} NUMN`);
+    return "OK";
+  });
+
   await check("1 router code", () => codeSize(nativeRouter));
   await check("2 pair code", () => codeSize(pair));
   await check("3 reserves vs balances", async () => {
