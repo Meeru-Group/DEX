@@ -17,6 +17,9 @@ requireText(/const actual = Number\(BigInt\(reported\)\);\s*if \(actual !== expe
 requireText(/new ethers\.FallbackProvider\(healthy, expected, \{ quorum: 1 \}\)/, "Validated RPC fallback manager is missing.");
 requireText(/const tscReader = await getRpcProvider\("tsc"\);/, "TSC liquidity must use the validated TSC read provider.");
 requireText(/readLiquidityPlan\(\{ prov: tscReader, pair, pairAbi: TSC_PAIR_ABI/, "TSC liquidity plan is not read from the TSC provider.");
+requireText(/async function renderTscPoolList\(\)[\s\S]*?await getRpcProvider\("tsc"\)/, "TSC Pools list bypasses the validated RPC manager.");
+requireText(/TSC pool data unavailable[\s\S]*?not proof that no pools exist/, "TSC RPC failures can still be presented as an empty pool list.");
+requireText(/async function tscGetPair\(token, readProvider = null\)[\s\S]*?await getRpcProvider\("tsc"\)/, "TSC pair lookup does not default to the validated RPC manager.");
 if (!config.includes("https://mainnet-rpc.tscscan.com") || !config.includes("https://330844.rpc.thirdweb.com")) {
   errors.push("TSC primary/fallback RPC configuration is missing.");
 }
