@@ -110,6 +110,7 @@ let swapMode = "buy";
 let lastQuote = null;
 const recentPairs = new Map();
 let injectedProvider = null;
+let connectInFlight = null;
 const discoveredWallets = [];
 
 function announceWalletProvider(event) {
@@ -732,7 +733,13 @@ async function refreshPriceDashboard(network = priceNetwork) {
   }
 }
 
-async function connect({ askPermission = false } = {}) {
+async function connect() {
+  if (connectInFlight) return connectInFlight;
+  connectInFlight = connectWalletOnce();
+  try { return await connectInFlight; } finally { connectInFlight = null; }
+}
+
+async function connectWalletOnce() {
   if (typeof ethers === "undefined") {
     throw new Error("Wallet library failed to load. Check network access to the ethers script, then refresh.");
   }
@@ -744,17 +751,9 @@ async function connect({ askPermission = false } = {}) {
 
   injectedProvider = eth;
   try {
-    // eth_requestAccounts is silent for an already-authorised site. On a button
-    // click, ask for permission again so the wallet shows its prompt.
-    if (askPermission) {
-      try {
-        await eth.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
-      } catch (e) {
-        // Stop on rejection/pending; unsupported wallets fall through.
-        if (e?.code === 4001 || e?.code === -32002) throw e;
-        console.debug("wallet_requestPermissions unavailable:", e);
-      }
-    }
+    // Request accounts exactly once, and only from the explicit Connect Wallet
+    // click path. wallet_requestPermissions followed by eth_requestAccounts can
+    // produce two permission prompts in some injected wallets.
     const accounts = await eth.request({ method: "eth_requestAccounts" });
     if (!Array.isArray(accounts) || !accounts.length || !ethers.isAddress(accounts[0])) {
       throw new Error("Wallet did not return an account. Unlock the wallet and approve this site.");
@@ -933,11 +932,12 @@ function tscFactory(signerOrProvider = tscReadProvider()) {
 // RPCs. A real bytecode or router-state mismatch is final and is never retried.
 async function verifyTscDeployment() {
   const c = tscConfig();
-  const readers = [() => provider, () => new ethers.JsonRpcProvider(c.rpc), () => new ethers.JsonRpcProvider(c.fallbackRpc)];
+  const readers = [() => getRpcProvider("tsc")];
   let last;
   for (const reader of readers) {
     try {
-      await verifyTscWith(reader());
+      const checkedReader = await reader();
+      await verifyTscWith(checkedReader);
       tscVerifyReason = "";
       return true;
     } catch (error) {
@@ -1039,8 +1039,10 @@ async function tscCreateNativePair(token) {
   const router = tscRouter(signer);
   const existing = await tscGetPair(token);
   if (existing !== ethers.ZeroAddress) return existing;
-  await router.createNativePair.staticCall(token);
-  const gasLimit = await realSafeGasLimit(router, "createNativePair", [token]);
+  const tscReader = await getRpcProvider("tsc");
+  await new ethers.Contract(tscConfig().contracts.router, TSC_ROUTER_ABI, tscReader)
+    .createNativePair.staticCall(token, { from: user });
+  const gasLimit = await realSafeGasLimit(router, "createNativePair", [token], {}, tscReader);
   setPoolStatus("TSC pair creation preflight passed. Confirm the transaction in your wallet…");
   const tx = await router.createNativePair(token, { gasLimit });
   setPoolStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
@@ -1060,30 +1062,32 @@ async function tscAddLiquidity() {
   if (!tcText || !tokenText) throw new Error("Enter both TC and token amounts.");
   const rawTC = ethers.parseEther(tcText);
   if (rawTC <= 0n) throw new Error("TC amount must be greater than zero.");
-  const meta = await tokenMeta(token);
+  const tscReader = await getRpcProvider("tsc");
+  const meta = await tokenMetaWithProvider(token, tscReader);
   const rawToken = ethers.parseUnits(tokenText, meta.dec);
   if (rawToken <= 0n) throw new Error("Token amount must be greater than zero.");
   const [tcBalance, tokenBalance] = await Promise.all([
-    provider.getBalance(user), meta.c.balanceOf(user)
+    tscReader.getBalance(user), meta.c.balanceOf(user)
   ]);
   if (tcBalance < rawTC) throw new Error("Insufficient TC balance for the requested liquidity.");
   if (tokenBalance < rawToken) throw new Error(`Insufficient ${meta.symbol} balance.`);
   const pair = await tscCreateNativePair(token);
   const router = tscRouter(signer);
   const tokenContract = new ethers.Contract(token, ERC20_ABI, signer);
-  const allowance = await tokenContract.allowance(user, tscConfig().contracts.router);
+  const tscTokenReader = new ethers.Contract(token, ERC20_ABI, tscReader);
+  const allowance = await tscTokenReader.allowance(user, tscConfig().contracts.router);
   if (allowance < rawToken) {
-    await tokenContract.approve.staticCall(tscConfig().contracts.router, rawToken);
+    await tscTokenReader.approve.staticCall(tscConfig().contracts.router, rawToken, { from: user });
     setLiqStatus(`Approve ${meta.symbol} for the TSC Router in your wallet…`);
     const approval = await tokenContract.approve(tscConfig().contracts.router, rawToken);
     const approvalReceipt = await approval.wait();
     if (!approvalReceipt || Number(approvalReceipt.status) !== 1) throw new Error("TSC token approval reverted.");
   }
   const expiry = deadline();
-  const plan = await readLiquidityPlan({ prov: provider, pair, pairAbi: TSC_PAIR_ABI, nativeAddress: tscConfig().contracts.wrappedTC, native: rawTC, token: rawToken });
+  const plan = await readLiquidityPlan({ prov: tscReader, pair, pairAbi: TSC_PAIR_ABI, nativeAddress: tscConfig().contracts.wrappedTC, native: rawTC, token: rawToken });
   const args = [token, rawToken, minAfterSlippage(plan.useNative), minAfterSlippage(plan.useToken), minAfterSlippage(plan.liquidity), user, expiry];
   await router.addLiquidityTC.staticCall(...args, { value: rawTC });
-  const gasLimit = await realSafeGasLimit(router, "addLiquidityTC", args, { value: rawTC });
+  const gasLimit = await realSafeGasLimit(router, "addLiquidityTC", args, { value: rawTC }, tscReader);
   setLiqStatus(`TSC liquidity preflight passed for pair ${shortAddr(pair)}. Confirm TC + ${meta.symbol} deposit in your wallet…`);
   const tx = await router.addLiquidityTC(...args, { value: rawTC, gasLimit });
   setLiqStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
@@ -1106,9 +1110,11 @@ async function tscRemoveLiquidity() {
   const currentLp = await pair.balanceOf(user);
   if (currentLp < lpRaw) throw new Error(`Insufficient LP balance. Available: ${ethers.formatEther(currentLp)}.`);
   const routerAddress = tscConfig().contracts.router;
-  const allowance = await pair.allowance(user, routerAddress);
+  const tscReader = await getRpcProvider("tsc");
+  const pairReader = new ethers.Contract(p.pair, TSC_PAIR_ABI, tscReader);
+  const allowance = await pairReader.allowance(user, routerAddress);
   if (allowance < lpRaw) {
-    await pair.approve.staticCall(routerAddress, lpRaw);
+    await pairReader.approve.staticCall(routerAddress, lpRaw, { from: user });
     setLiqStatus("Approve LP tokens for the TSC Router in your wallet…");
     const approval = await pair.approve(routerAddress, lpRaw);
     const ar = await approval.wait();
@@ -1119,8 +1125,9 @@ async function tscRemoveLiquidity() {
   const lpPair = await tscFactory(tscReadProvider()).getPair(wtc, token);
   const [minTC, minToken] = await readRemovalMins({ prov: provider, pair: lpPair, pairAbi: TSC_PAIR_ABI, nativeAddress: wtc, tokenAddress: token, lp: lpRaw });
   const args = [token, lpRaw, minTC, minToken, user, deadline()];
-  await router.removeLiquidityTC.staticCall(...args);
-  const gasLimit = await realSafeGasLimit(router, "removeLiquidityTC", args);
+  await new ethers.Contract(routerAddress, TSC_ROUTER_ABI, tscReader)
+    .removeLiquidityTC.staticCall(...args, { from: user });
+  const gasLimit = await realSafeGasLimit(router, "removeLiquidityTC", args, {}, tscReader);
   setLiqStatus("TSC removal preflight passed. Confirm LP withdrawal in your wallet…");
   const tx = await router.removeLiquidityTC(...args, { gasLimit });
   setLiqStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
@@ -1173,8 +1180,11 @@ async function renderTscPoolList() {
 }
 
 async function tokenMeta(token) {
+  return tokenMetaWithProvider(token, provider);
+}
+async function tokenMetaWithProvider(token, readProvider) {
   if (!ethers.isAddress(token)) throw new Error("Invalid ERC-20 address.");
-  const c = new ethers.Contract(token, ERC20_ABI, provider);
+  const c = new ethers.Contract(token, ERC20_ABI, readProvider);
   const dec = Number(await c.decimals());
   const [symbol, name, logoURI, imageURI] = await Promise.all([
     c.symbol().catch(() => "TOKEN"),
@@ -2039,7 +2049,7 @@ async function traceFailure(tx) {
   }
 }
 
-async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
+async function realSafeGasLimit(contract, method, args = [], overrides = {}, simulationProvider = provider) {
   const populated = await contract[method].populateTransaction(...args, overrides);
 
   // IMPORTANT: provider.call/eth_estimateGas must simulate from the connected
@@ -2051,26 +2061,26 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
   // Exact on-chain simulation. Keep call and estimate failures distinct: some
   // RPC implementations expose different errors for eth_call and eth_estimateGas.
   try {
-    await provider.call(simulationTx);
+    await simulationProvider.call(simulationTx);
   } catch (error) {
     const detail = cleanRpcError(error);
     const data = extractRevertData(error);
     const trace = String(simulationTx.to).toLowerCase() === nativeRouter.toLowerCase() ? await traceFailure(simulationTx) : "";
-    const report = new Error(`Numen preflight eth_call failed for ${method}. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""} ${trace}`);
+    const report = new Error(`Preflight eth_call failed for ${method}. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""} ${trace}`);
     report.isReport = true;
     throw report;
   }
 
   let estimated;
   try {
-    estimated = await provider.estimateGas(simulationTx);
+    estimated = await simulationProvider.estimateGas(simulationTx);
   } catch (error) {
     const detail = cleanRpcError(error);
     const data = extractRevertData(error);
-    throw new Error(`Numen gas estimation eth_estimateGas failed for ${method}. The call simulation passed, but the RPC could not estimate gas. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""}`);
+    throw new Error(`Gas estimation eth_estimateGas failed for ${method}. The call simulation passed, but the RPC could not estimate gas. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""}`);
   }
   let latest = null;
-  try { latest = await provider.getBlock("latest"); } catch {}
+  try { latest = await simulationProvider.getBlock("latest"); } catch {}
   const blockGasLimit = latest?.gasLimit ? BigInt(latest.gasLimit) : null;
 
   // Normal DEX pool creation/liquidity calls should not need tens of millions
@@ -2081,7 +2091,7 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}) {
     for (const cap of probes) {
       try {
         const txForProbe = { ...simulationTx, gas: ethers.toBeHex(cap) };
-        const raw = await provider.send("eth_estimateGas", [txForProbe]);
+        const raw = await simulationProvider.send("eth_estimateGas", [txForProbe]);
         const n = BigInt(raw);
         if (n > 0n && n <= cap) {
           found = n;
@@ -2610,22 +2620,79 @@ async function removeLiquidity() {
 
 
 // Read-only token discovery. Token browsing is independent from wallet connection.
-const tokenPickerState = { network: "numen", selectedTokenNetwork: "numen", rows: [], loading: false, providers: {}, cache: {} };
+const tokenPickerState = { network: "numen", selectedTokenNetwork: "numen", rows: [], loading: false, providers: {}, providerPromises: {}, cache: {} };
+
+function makeRpcProvider(url, network, expectedChainId) {
+  const request = new ethers.FetchRequest(url);
+  request.timeout = 12000;
+  return new ethers.JsonRpcProvider(
+    request,
+    { name: network === "tsc" ? "tsc-mainnet" : "numen-mainnet", chainId: expectedChainId },
+    { staticNetwork: true, batchMaxCount: 1 }
+  );
+}
+
+function rpcEndpoints(network) {
+  if (network === "numen") return [{ url: rpc, label: "Numen primary" }];
+  const cfg = window.TSC_CHAIN_CONFIG;
+  const manifest = window.TSC_DEPLOYMENT_MANIFEST;
+  if (!cfg || Number(cfg.chainId) !== 330844) throw new Error("TSC RPC configuration has an invalid chain ID.");
+  const urls = [cfg.rpc, cfg.fallbackRpc || manifest?.network?.fallbackRpc || manifest?.network?.rpc]
+    .filter((url, i, all) => !!url && all.indexOf(url) === i);
+  return urls.map((url, i) => ({ url, label: i ? "TSC fallback" : "TSC primary" }));
+}
+
 function pickerProvider(network) {
-  if (network === "numen") {
-    if (!tokenPickerState.providers.numen) tokenPickerState.providers.numen = new ethers.JsonRpcProvider(
-      rpc, { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId }, { staticNetwork: true, batchMaxCount: 1 }
-    );
-    return tokenPickerState.providers.numen;
+  if (tokenPickerState.providers[network]) return tokenPickerState.providers[network];
+  const expected = network === "tsc" ? 330844 : Number(chainId);
+  const endpoints = rpcEndpoints(network);
+  const children = endpoints.map((endpoint, index) => ({
+    provider: makeRpcProvider(endpoint.url, network, expected),
+    priority: index,
+    weight: 1,
+    stallTimeout: 1200
+  }));
+  if (!children.length) throw new Error(`No ${network.toUpperCase()} RPC endpoint is configured.`);
+  const manager = children.length === 1
+    ? children[0].provider
+    : new ethers.FallbackProvider(children, expected, { quorum: 1 });
+  tokenPickerState.providers[network] = manager;
+  return manager;
+}
+
+async function validateRpcNetwork(network) {
+  const expected = network === "tsc" ? 330844 : Number(chainId);
+  const endpoints = rpcEndpoints(network);
+  const healthy = [];
+  const failures = [];
+  for (const endpoint of endpoints) {
+    const candidate = makeRpcProvider(endpoint.url, network, expected);
+    try {
+      const [reported, block] = await Promise.all([candidate.send("eth_chainId", []), candidate.getBlockNumber()]);
+      const actual = Number(BigInt(reported));
+      if (actual !== expected) throw new Error(`Wrong chain ID ${actual}; expected ${expected}.`);
+      healthy.push({ provider: candidate, priority: healthy.length, weight: 1, stallTimeout: 1200 });
+      console.info(`${endpoint.label} verified: chain ${actual}, block ${block}`);
+    } catch (error) {
+      failures.push(`${endpoint.label}: ${cleanRpcError(error)}`);
+      try { candidate.destroy(); } catch {}
+    }
   }
-  if (!tokenPickerState.providers.tsc) {
-    const cfg = window.TSC_DEPLOYMENT_MANIFEST;
-    if (!cfg?.network?.rpc || !cfg?.contracts?.factory) throw new Error("TSC read-only network configuration is unavailable.");
-    tokenPickerState.providers.tsc = new ethers.JsonRpcProvider(
-      window.TSC_CHAIN_CONFIG?.rpc || cfg.network.rpc, { name: "tsc-mainnet", chainId: Number(cfg.network.chainId) }, { staticNetwork: true, batchMaxCount: 1 }
-    );
+  if (!healthy.length) throw new Error(`${network.toUpperCase()} RPC health check failed. ${failures.join(" | ")}`);
+  const expectedProvider = healthy.length === 1
+    ? healthy[0].provider
+    : new ethers.FallbackProvider(healthy, expected, { quorum: 1 });
+  tokenPickerState.providers[network] = expectedProvider;
+  return expectedProvider;
+}
+async function getRpcProvider(network) {
+  if (!tokenPickerState.providerPromises[network]) {
+    tokenPickerState.providerPromises[network] = validateRpcNetwork(network).catch(error => {
+      delete tokenPickerState.providerPromises[network];
+      throw error;
+    });
   }
-  return tokenPickerState.providers.tsc;
+  return await tokenPickerState.providerPromises[network];
 }
 async function pickerTokenMeta(token, readProvider) {
   const c = new ethers.Contract(token, ERC20_ABI, readProvider);
@@ -2804,10 +2871,10 @@ async function selectDexNetwork(network) {
   activeNetworkMode = network;
   const currency = $("priceNativeCurrency"); if (currency) currency.textContent = network === "tsc" ? "TC" : "NUMN";
   if (network === "tsc") {
-    const read = pickerProvider("tsc");
+    const read = await getRpcProvider("tsc");
     try { await read.getBlockNumber(); } catch (e) { setStatus(`TSC read RPC unavailable: ${cleanRpcError(e)}`, "error"); }
   } else {
-    const read = pickerProvider("numen");
+    const read = await getRpcProvider("numen");
     try { await read.getBlockNumber(); } catch (e) { setStatus(`Numen read RPC unavailable: ${cleanRpcError(e)}`, "error"); }
   }
   await loadTokenPicker(network);
@@ -2822,7 +2889,8 @@ async function probeRpcHealth() {
   const probe = async (name, network) => {
     const started = performance.now();
     try {
-      const block = await pickerProvider(network).getBlockNumber();
+      const readProvider = await getRpcProvider(network);
+      const block = await readProvider.getBlockNumber();
       return `${name}: live · #${block} · ${Math.round(performance.now() - started)} ms`;
     } catch (primaryError) {
       if (network === "tsc") {
@@ -2859,6 +2927,8 @@ async function init() {
     setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
   }
 
+  try { await getRpcProvider("tsc"); }
+  catch (e) { console.warn("TSC RPC manager unavailable:", e); }
   try { await resolveNativeRouter(); } catch (e) {
     nativeRouter = null;
     console.warn("Router verification failed:", e);
@@ -2915,7 +2985,7 @@ async function init() {
   });
 
   $("connect").addEventListener("click", async () => {
-    try { await connect({ askPermission: true }); } catch (e) { setStatus(e.shortMessage || e.message, "error"); }
+    try { await connect(); } catch (e) { setStatus(e.shortMessage || e.message, "error"); }
   });
 
   $("openTokenPicker").addEventListener("click", openTokenPicker);
