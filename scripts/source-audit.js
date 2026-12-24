@@ -28,7 +28,12 @@ mustContain(router, "function swapExactWNUMNForTokensTo(", "explicit WNUMN swap 
 mustContain(hardhat, "viaIR: true", "IR compiler stack-depth handling");
 
 mustContain(app, "from: user", "wallet-bound gas simulation");
-mustContain(app, "provider.estimateGas(simulationTx)", "real gas estimation");
+mustContain(app, "simulationProvider.estimateGas(simulationTx)", "real gas estimation on selected validated RPC");
+mustContain(app, "simulationProvider = simulationProvider || await getRpcProvider", "chain-validated RPC gas simulation");
+mustContain(app, "await getRpcProvider(network)", "chain-validated network read provider");
+if (app.includes("function pickerProvider(network)")) throw new Error("Unvalidated pickerProvider bypass remains.");
+mustContain(app, "Pass an explicit chain-ID-validated TSC RPC reader", "no implicit unvalidated TSC reader");
+mustContain(app, "maxTxGas = (blockGasLimit * 90n) / 100n", "network-derived gas safety ceiling");
 mustContain(app, "addLiquidityWNUMN(address,uint256,uint256,uint256,address,uint256)", "correct WNUMN ABI");
 
 const configuredRouter = config.match(/nativeRouter:\s*["'](0x[a-fA-F0-9]{40})["']/i)?.[1] || null;

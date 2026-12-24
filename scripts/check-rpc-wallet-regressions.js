@@ -20,6 +20,16 @@ requireText(/readLiquidityPlan\(\{ prov: tscReader, pair, pairAbi: TSC_PAIR_ABI/
 requireText(/async function renderTscPoolList\(\)[\s\S]*?await getRpcProvider\("tsc"\)/, "TSC Pools list bypasses the validated RPC manager.");
 requireText(/TSC pool data unavailable[\s\S]*?not proof that no pools exist/, "TSC RPC failures can still be presented as an empty pool list.");
 requireText(/async function tscGetPair\(token, readProvider = null\)[\s\S]*?await getRpcProvider\("tsc"\)/, "TSC pair lookup does not default to the validated RPC manager.");
+requireText(/async function realSafeGasLimit\([\s\S]*?simulationProvider = simulationProvider \|\| await getRpcProvider\(activeNetworkMode === "tsc" \? "tsc" : "numen"\)/, "Gas estimation does not use the selected network's validated RPC.");
+requireText(/simulationProvider\.estimateGas\(simulationTx\)/, "Real eth_estimateGas call is missing.");
+requireText(/maxTxGas = \(blockGasLimit \* 90n\) \/ 100n/, "Gas ceiling is not derived from the live chain block gas limit.");
+requireText(/async function refreshPoolOverview\(\)[\s\S]*?await getRpcProvider\("numen"\)/, "Numen Pools overview bypasses the validated public RPC.");
+requireText(/async function factoryGetNativePair\(token\)[\s\S]*?await getRpcProvider\("numen"\)/, "Numen factory pair lookup bypasses the validated public RPC.");
+requireText(/async function preflightNativeLiquidity\([\s\S]*?await getRpcProvider\("numen"\)/, "Numen native liquidity preflight bypasses the validated public RPC.");
+requireText(/async function executeSwap\(\)[\s\S]*?const readProvider = await getRpcProvider\("numen"\)/, "Numen swap preflight has no explicit validated read provider.");
+requireText(/const tscReader = await getRpcProvider\("tsc"\);[\s\S]*?tokenMetaWithProvider\(token, tscReader\)/, "TSC swap token metadata is not read from TSC.");
+requireText(/function tscRouter\(signerOrProvider\)[\s\S]*?requires an explicit validated reader or signer/, "TSC router can still silently use an unvalidated implicit reader.");
+if (app.includes("function pickerProvider(network)")) errors.push("Legacy unvalidated pickerProvider bypass remains.");
 if (!config.includes("https://mainnet-rpc.tscscan.com") || !config.includes("https://330844.rpc.thirdweb.com")) {
   errors.push("TSC primary/fallback RPC configuration is missing.");
 }
@@ -28,4 +38,4 @@ if (errors.length) {
   errors.forEach(x => console.error(" - " + x));
   process.exit(1);
 }
-console.log("PASS RPC/wallet regression checks: single-flight wallet connect, no duplicate permission request, 12s timeout, chain-ID validation, validated fallback and TSC-specific liquidity reads.");
+console.log("PASS RPC/wallet regression checks: single-flight wallet connect, no duplicate permission request, 12s timeout, chain-ID validation, validated per-chain RPC reads, dynamic gas ceiling, and TSC-specific liquidity reads.");
