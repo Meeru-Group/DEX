@@ -613,8 +613,8 @@ const priceRowsCache = {};
 async function getNativePriceRows(network = priceNetwork) {
   const cached = priceRowsCache[network];
   if (cached && Date.now() - cached.at < 20_000) return cached.rows;
-  const readProvider = pickerProvider(network);
   const isTsc = network === "tsc";
+  const readProvider = isTsc ? await getRpcProvider("tsc") : pickerProvider(network);
   const cfg = window.TSC_DEPLOYMENT_MANIFEST;
   const factoryAddress = isTsc ? cfg.contracts.factory : factory;
   const nativeAddress = isTsc ? cfg.contracts.wrappedTC : nativeNUMN;
@@ -998,12 +998,14 @@ async function assertTscWalletNetwork() {
   }
   if (!signer || !user) throw new Error("Connect your wallet first.");
 }
-async function tscGetPair(token, readProvider = tscReadProvider()) {
+async function tscGetPair(token, readProvider = null) {
   const c = tscConfig();
-  return await tscFactory(readProvider).getPair(c.contracts.wrappedTC, token);
+  const reader = readProvider || await getRpcProvider("tsc");
+  return await tscFactory(reader).getPair(c.contracts.wrappedTC, token);
 }
-async function tscReadPool(token, readProvider = tscReadProvider()) {
+async function tscReadPool(token, readProvider = null) {
   if (!ethers.isAddress(token)) throw new Error("Enter a valid ERC-20 token address.");
+  readProvider = readProvider || await getRpcProvider("tsc");
   const pairAddress = await tscGetPair(token, readProvider);
   if (pairAddress === ethers.ZeroAddress) return null;
   const code = await readProvider.getCode(pairAddress);
@@ -1037,7 +1039,7 @@ async function tscCreateNativePair(token) {
     throw new Error("WrappedTC cannot be paired with itself.");
   }
   const router = tscRouter(signer);
-  const existing = await tscGetPair(token);
+  const existing = await tscGetPair(token, await getRpcProvider("tsc"));
   if (existing !== ethers.ZeroAddress) return existing;
   const tscReader = await getRpcProvider("tsc");
   await new ethers.Contract(tscConfig().contracts.router, TSC_ROUTER_ABI, tscReader)
@@ -1048,7 +1050,7 @@ async function tscCreateNativePair(token) {
   setPoolStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
   const receipt = await tx.wait();
   if (!receipt || Number(receipt.status) !== 1) throw new Error("TSC pair creation reverted.");
-  const pair = await tscGetPair(token);
+  const pair = await tscGetPair(token, tscReader);
   if (pair === ethers.ZeroAddress) throw new Error("TSC Factory did not return the newly created pair.");
   await renderPool(token);
   return pair;
@@ -1122,8 +1124,8 @@ async function tscRemoveLiquidity() {
   }
   const router = tscRouter(signer);
   const wtc = tscConfig().contracts.wrappedTC;
-  const lpPair = await tscFactory(tscReadProvider()).getPair(wtc, token);
-  const [minTC, minToken] = await readRemovalMins({ prov: provider, pair: lpPair, pairAbi: TSC_PAIR_ABI, nativeAddress: wtc, tokenAddress: token, lp: lpRaw });
+  const lpPair = await tscFactory(tscReader).getPair(wtc, token);
+  const [minTC, minToken] = await readRemovalMins({ prov: tscReader, pair: lpPair, pairAbi: TSC_PAIR_ABI, nativeAddress: wtc, tokenAddress: token, lp: lpRaw });
   const args = [token, lpRaw, minTC, minToken, user, deadline()];
   await new ethers.Contract(routerAddress, TSC_ROUTER_ABI, tscReader)
     .removeLiquidityTC.staticCall(...args, { from: user });
@@ -1146,30 +1148,52 @@ async function refreshTscLiquidityView(token, blockNumber) {
 async function renderTscPoolList() {
   const list = $("poolList");
   if (!list) return;
-  const readProvider = tscReadProvider();
   list.innerHTML = `<div class="pool-empty">Loading live TSC pools…</div>`;
-  const f = tscFactory(readProvider);
-  const total = Number(await f.allPairsLength());
-  const rows = [];
-  for (let i = 0; i < Math.min(total, 50); i++) {
-    const pairAddress = await f.allPairs(i);
-    // TSC reads must never use the global wallet provider; it may still be on Numen.
-    const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, readProvider);
-    try {
-      const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
-      const wtc = tscConfig().contracts.wrappedTC.toLowerCase();
-      const nativeIs0 = t0.toLowerCase() === wtc;
-      const nativeIs1 = t1.toLowerCase() === wtc;
-      if (!nativeIs0 && !nativeIs1) continue;
-      const tokenAddress = nativeIs0 ? t1 : t0;
-      const tokenIs0 = t0.toLowerCase() === tokenAddress.toLowerCase();
-      const meta = await pickerTokenMeta(tokenAddress, readProvider);
-      const tcReserve = nativeIs0 ? reserves[0] : reserves[1];
-      const tokenReserve = tokenIs0 ? reserves[0] : reserves[1];
-      rows.push(`<button class="pool-row" data-token="${tokenAddress}"><span><b>TC / ${escapeHtml(meta.symbol)}</b><small>${shortAddr(pairAddress)}</small></span><span><b>${fmt(ethers.formatEther(tcReserve), 4)} TC</b><small>${fmt(ethers.formatUnits(tokenReserve, meta.dec), 4)} ${escapeHtml(meta.symbol)}</small></span></button>`);
-    } catch (e) { console.warn("Skipping unreadable TSC pair", e); }
+  try {
+    // Use only the chain-ID-validated primary/fallback manager for TSC discovery.
+    const readProvider = await getRpcProvider("tsc");
+    const f = tscFactory(readProvider);
+    const totalRaw = await f.allPairsLength();
+    const total = Number(totalRaw);
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error("TSC Factory returned an invalid allPairsLength value.");
+    const rows = [];
+    const start = Math.max(0, total - 50);
+    const indices = Array.from({ length: total - start }, (_, i) => start + i);
+    const pairAddresses = await Promise.all(indices.map(async i => {
+      try { return await f.allPairs(i); }
+      catch (error) { console.warn(`TSC Factory allPairs(${i}) read failed`, error); return null; }
+    }));
+    for (let offset = 0; offset < pairAddresses.length; offset += 10) {
+      const batch = pairAddresses.slice(offset, offset + 10);
+      const candidates = await Promise.all(batch.map(async pairAddress => {
+        if (!pairAddress || !ethers.isAddress(pairAddress) || pairAddress === ethers.ZeroAddress) return null;
+        try {
+          const pair = new ethers.Contract(pairAddress, TSC_PAIR_ABI, readProvider);
+          const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
+          const wtc = tscConfig().contracts.wrappedTC.toLowerCase();
+          const nativeIs0 = t0.toLowerCase() === wtc;
+          const nativeIs1 = t1.toLowerCase() === wtc;
+          if (!nativeIs0 && !nativeIs1) return null;
+          const tokenAddress = nativeIs0 ? t1 : t0;
+          const meta = await pickerTokenMeta(tokenAddress, readProvider);
+          const tcReserve = nativeIs0 ? reserves[0] : reserves[1];
+          const tokenReserve = nativeIs0 ? reserves[1] : reserves[0];
+          return `<button class="pool-row" data-token="${tokenAddress}"><span><b>TC / ${escapeHtml(meta.symbol)}</b><small>${shortAddr(pairAddress)}</small></span><span><b>${fmt(ethers.formatEther(tcReserve), 4)} TC</b><small>${fmt(ethers.formatUnits(tokenReserve, meta.dec), 4)} ${escapeHtml(meta.symbol)}</small></span></button>`;
+        } catch (error) { console.warn("Skipping unreadable TSC pair", pairAddress, error); return null; }
+      }));
+      rows.push(...candidates.filter(Boolean));
+    }
+    if (total === 0) {
+      list.innerHTML = `<div class="pool-empty"><b>No TSC TC/token pools yet</b><span>The TSC Factory reports zero pairs. Create a pair and add liquidity to seed the first pool.</span></div>`;
+    } else if (rows.length) {
+      list.innerHTML = rows.join("");
+    } else {
+      list.innerHTML = `<div class="pool-empty"><b>${total} TSC pair${total === 1 ? "" : "s"} found, but none could be displayed.</b><span>Factory discovery succeeded; pair reads or native-token matching failed. Check console diagnostics.</span></div>`;
+    }
+  } catch (error) {
+    list.innerHTML = `<div class="pool-empty"><b>TSC pool data unavailable</b><span>${escapeHtml(cleanRpcError(error))}. This is an RPC/read failure, not proof that no pools exist.</span></div>`;
+    throw error;
   }
-  list.innerHTML = rows.length ? rows.join("") : `<div class="pool-empty"><b>No TSC TC/token pools yet</b><span>Create a pair and add liquidity to seed the first pool.</span></div>`;
   list.querySelectorAll(".pool-row").forEach(row => row.addEventListener("click", () => {
     $("poolToken").value = row.dataset.token;
     $("liqToken").value = row.dataset.token;
@@ -1199,7 +1223,7 @@ async function tokenMetaWithProvider(token, readProvider) {
 async function refreshBalances() {
   if (!user) return;
   const network = activeNetworkMode === "tsc" || activeNetworkMode === "tsc-readonly" ? "tsc" : "numen";
-  const readProvider = pickerProvider(network);
+  const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
   const bal = await readProvider.getBalance(user);
   const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
   $("walletBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} ${nativeSymbol}`;
@@ -1209,7 +1233,7 @@ async function refreshBalances() {
 async function refreshTokenBalance() {
   if (!user) return;
   const network = tokenPickerState.selectedTokenNetwork || tokenPickerState.network || "numen";
-  const readProvider = pickerProvider(network);
+  const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
   const token = $("token")?.value.trim();
   if (!token || !ethers.isAddress(token)) {
     $("tokenBalance").textContent = "—";
@@ -1342,7 +1366,7 @@ async function renderPoolList() {
 async function refreshPoolOverview() {
   try {
     if (activeNetworkMode === "tsc") {
-      const readProvider = tscReadProvider();
+      const readProvider = await getRpcProvider("tsc");
       const total = await tscFactory(readProvider).allPairsLength();
       $("poolCount").textContent = `${total.toString()} TSC pool${total === 1n ? "" : "s"}`;
       await renderTscPoolList();
@@ -1356,7 +1380,8 @@ async function refreshPoolOverview() {
   } catch (e) {
     const el = $("poolCount");
     const networkLabel = activeNetworkMode === "tsc" ? "TSC" : "Numen";
-    if (el) el.textContent = `${networkLabel} pool data unavailable: ${String(e?.shortMessage || e?.message || e).slice(0, 120)}`;
+    if (el) el.textContent = `${networkLabel} pool data unavailable`;
+    if (activeNetworkMode === "tsc") { const list = $("poolList"); if (list && !list.textContent.includes("TSC pool data unavailable")) list.innerHTML = `<div class="pool-empty"><b>TSC pool data unavailable</b><span>${escapeHtml(cleanRpcError(e))}. This is not a confirmed empty pool list.</span></div>`; }
     console.warn(`${networkLabel} pool discovery failed:`, e);
   }
 }
@@ -1364,7 +1389,7 @@ async function refreshPoolOverview() {
 async function renderPool(token) {
   if (activeNetworkMode === "tsc" && ethers.isAddress(token)) {
     try {
-      const p = await tscReadPool(token);
+      const p = await tscReadPool(token, await getRpcProvider("tsc"));
       if (!p) {
         $("poolCard")?.classList.add("hidden");
         setPoolStatus("No TSC TC / token pool exists on-chain yet.", "");
@@ -1679,13 +1704,13 @@ async function executeSwap() {
       const cfg = tscConfig();
       const meta = await tokenMeta(token);
       const router = tscRouter(signer);
-      const routerRead = tscRouter(tscReadProvider());
+      const routerRead = tscRouter(await getRpcProvider("tsc"));
       const expiry = deadline();
       if (swapMode === "buy") {
         const raw = ethers.parseEther(amount);
         const bal = await provider.getBalance(user);
         if (bal < raw) throw new Error("Insufficient TC balance for this swap.");
-        const pool = await tscReadPool(token, provider);
+        const pool = await tscReadPool(token, await getRpcProvider("tsc"));
         if (!pool) throw new Error("No TC/token pool exists. Create the pool and add liquidity first.");
         if (pool.nativeReserve <= 0n || pool.tokenReserve <= 0n) throw new Error("TC/token pool has no usable liquidity. Add liquidity before swapping.");
         const net = raw - raw * 5n / 10000n;
@@ -2458,7 +2483,7 @@ async function loadLiquidityInfo() {
         $("pairForRemove").textContent = "—";
         return;
       }
-      const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, tscReadProvider());
+      const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, await getRpcProvider("tsc"));
       const lp = await pair.balanceOf(user);
       $("lpBalance").textContent = `${fmt(ethers.formatEther(lp), 6)} TLP`;
       $("pairForRemove").textContent = shortAddr(p.pair);
@@ -2711,7 +2736,7 @@ async function pickerTokenMeta(token, readProvider) {
 async function discoverPickerTokens(network) {
   const cached = tokenPickerState.cache[network];
   if (cached && Date.now() - cached.at < 60_000) return cached.rows;
-  const readProvider = pickerProvider(network);
+  const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
   const cfg = network === "tsc" ? window.TSC_DEPLOYMENT_MANIFEST : null;
   const factoryAddress = network === "tsc" ? cfg.contracts.factory : factory;
   const nativeAddress = network === "tsc" ? cfg.contracts.wrappedTC : nativeNUMN;
@@ -2811,7 +2836,7 @@ async function selectSwapToken(address) {
   try {
     const network = tokenPickerState.network;
     tokenPickerState.selectedTokenNetwork = network;
-    const readProvider = pickerProvider(network);
+    const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
     const meta = await pickerTokenMeta(address, readProvider);
     $("token").value = address;
     const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
