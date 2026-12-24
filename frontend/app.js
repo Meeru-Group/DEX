@@ -61,6 +61,7 @@ const PAIR_ABI = [
   "function getReserves() view returns(uint112,uint112,uint32)",
   "event Sync(uint112 reserve0,uint112 reserve1)",
   "function totalSupply() view returns(uint256)",
+  "function decimals() view returns(uint8)",
   "function balanceOf(address) view returns(uint256)",
   "function allowance(address,address) view returns(uint256)",
   "function approve(address,uint256) returns(bool)",
@@ -251,13 +252,14 @@ function setPriceStatus(msg) {
 }
 
 async function verifyRouterOnChain(routerAddress, expectedRuntimeHash = routerRuntimeHash) {
-  if (!provider || !ethers.isAddress(routerAddress)) throw new Error("Invalid router address.");
-  const code = await provider.getCode(routerAddress);
+  if (!ethers.isAddress(routerAddress)) throw new Error("Invalid router address.");
+  const readProvider = await getRpcProvider("numen");
+  const code = await readProvider.getCode(routerAddress);
   if (!code || code === "0x") throw new Error(`Configured router ${shortAddr(routerAddress)} has no contract code on Numen Mainnet.`);
   // Do not block a live router on a compiler/artifact hash comparison.
   // Constructor-bound addresses and live contract code are the safety checks;
   // Solidity immutable patching and compiler metadata can change runtime hashes.
-  const r = new ethers.Contract(routerAddress, ROUTER_STATE_ABI, provider);
+  const r = new ethers.Contract(routerAddress, ROUTER_STATE_ABI, readProvider);
   const [rf, rn, rw, fee] = await Promise.all([
     r.factory(), r.nativeNUMN(), r.wnumN(), r.feeRecipient()
   ]);
@@ -614,7 +616,7 @@ async function getNativePriceRows(network = priceNetwork) {
   const cached = priceRowsCache[network];
   if (cached && Date.now() - cached.at < 20_000) return cached.rows;
   const isTsc = network === "tsc";
-  const readProvider = isTsc ? await getRpcProvider("tsc") : pickerProvider(network);
+  const readProvider = await getRpcProvider(network);
   const cfg = window.TSC_DEPLOYMENT_MANIFEST;
   const factoryAddress = isTsc ? cfg.contracts.factory : factory;
   const nativeAddress = isTsc ? cfg.contracts.wrappedTC : nativeNUMN;
@@ -896,6 +898,7 @@ const TSC_PAIR_ABI = [
   "function token1() view returns(address)",
   "function getReserves() view returns(uint112,uint112,uint32)",
   "function totalSupply() view returns(uint256)",
+  "function decimals() view returns(uint8)",
   "function balanceOf(address) view returns(uint256)",
   "function allowance(address,address) view returns(uint256)",
   "function approve(address,uint256) returns(bool)"
@@ -918,13 +921,15 @@ function tscExplorerAddress(address) {
 // `provider` may still point at Numen when a user browses TSC without switching
 // their wallet; wallet writes continue to use the explicit signer.
 function tscReadProvider() {
-  return pickerProvider("tsc");
+  throw new Error("Pass an explicit chain-ID-validated TSC RPC reader or wallet signer.");
 }
-function tscRouter(signerOrProvider = tscReadProvider()) {
+function tscRouter(signerOrProvider) {
+  if (!signerOrProvider) throw new Error("TSC router requires an explicit validated reader or signer.");
   const c = tscConfig();
   return new ethers.Contract(c.contracts.router, TSC_ROUTER_ABI, signerOrProvider);
 }
-function tscFactory(signerOrProvider = tscReadProvider()) {
+function tscFactory(signerOrProvider) {
+  if (!signerOrProvider) throw new Error("TSC factory requires an explicit validated reader or signer.");
   const c = tscConfig();
   return new ethers.Contract(c.contracts.factory, TSC_FACTORY_ABI, signerOrProvider);
 }
@@ -1075,6 +1080,7 @@ async function tscAddLiquidity() {
   if (tokenBalance < rawToken) throw new Error(`Insufficient ${meta.symbol} balance.`);
   const pair = await tscCreateNativePair(token);
   const router = tscRouter(signer);
+  const routerReader = tscRouter(tscReader);
   const tokenContract = new ethers.Contract(token, ERC20_ABI, signer);
   const tscTokenReader = new ethers.Contract(token, ERC20_ABI, tscReader);
   const allowance = await tscTokenReader.allowance(user, tscConfig().contracts.router);
@@ -1088,7 +1094,7 @@ async function tscAddLiquidity() {
   const expiry = deadline();
   const plan = await readLiquidityPlan({ prov: tscReader, pair, pairAbi: TSC_PAIR_ABI, nativeAddress: tscConfig().contracts.wrappedTC, native: rawTC, token: rawToken });
   const args = [token, rawToken, minAfterSlippage(plan.useNative), minAfterSlippage(plan.useToken), minAfterSlippage(plan.liquidity), user, expiry];
-  await router.addLiquidityTC.staticCall(...args, { value: rawTC });
+  await routerReader.addLiquidityTC.staticCall(...args, { from: user, value: rawTC });
   const gasLimit = await realSafeGasLimit(router, "addLiquidityTC", args, { value: rawTC }, tscReader);
   setLiqStatus(`TSC liquidity preflight passed for pair ${shortAddr(pair)}. Confirm TC + ${meta.symbol} deposit in your wallet…`);
   const tx = await router.addLiquidityTC(...args, { value: rawTC, gasLimit });
@@ -1106,14 +1112,16 @@ async function tscRemoveLiquidity() {
   if (!lpText) throw new Error("Enter LP token amount.");
   const p = await tscReadPool(token);
   if (!p) throw new Error("No TSC TC/token pool exists for this token.");
-  const lpRaw = ethers.parseUnits(lpText, 18);
-  if (lpRaw <= 0n) throw new Error("LP amount must be greater than zero.");
-  const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, signer);
-  const currentLp = await pair.balanceOf(user);
-  if (currentLp < lpRaw) throw new Error(`Insufficient LP balance. Available: ${ethers.formatEther(currentLp)}.`);
-  const routerAddress = tscConfig().contracts.router;
   const tscReader = await getRpcProvider("tsc");
   const pairReader = new ethers.Contract(p.pair, TSC_PAIR_ABI, tscReader);
+  const lpDecimals = Number(await pairReader.decimals().catch(() => 18));
+  if (!Number.isInteger(lpDecimals) || lpDecimals < 0 || lpDecimals > 36) throw new Error("Unsupported TSC LP token decimals.");
+  const lpRaw = ethers.parseUnits(lpText, lpDecimals);
+  if (lpRaw <= 0n) throw new Error("LP amount is below the smallest transferable LP unit.");
+  const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, signer);
+  const currentLp = await pairReader.balanceOf(user);
+  if (currentLp < lpRaw) throw new Error(`Insufficient LP balance. Available: ${ethers.formatEther(currentLp)}.`);
+  const routerAddress = tscConfig().contracts.router;
   const allowance = await pairReader.allowance(user, routerAddress);
   if (allowance < lpRaw) {
     await pairReader.approve.staticCall(routerAddress, lpRaw, { from: user });
@@ -1204,7 +1212,7 @@ async function renderTscPoolList() {
 }
 
 async function tokenMeta(token) {
-  return tokenMetaWithProvider(token, provider);
+  return tokenMetaWithProvider(token, await getRpcProvider("numen"));
 }
 async function tokenMetaWithProvider(token, readProvider) {
   if (!ethers.isAddress(token)) throw new Error("Invalid ERC-20 address.");
@@ -1223,7 +1231,7 @@ async function tokenMetaWithProvider(token, readProvider) {
 async function refreshBalances() {
   if (!user) return;
   const network = activeNetworkMode === "tsc" || activeNetworkMode === "tsc-readonly" ? "tsc" : "numen";
-  const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
+  const readProvider = await getRpcProvider(network);
   const bal = await readProvider.getBalance(user);
   const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
   $("walletBalance").textContent = `${fmt(ethers.formatEther(bal), 5)} ${nativeSymbol}`;
@@ -1233,7 +1241,7 @@ async function refreshBalances() {
 async function refreshTokenBalance() {
   if (!user) return;
   const network = tokenPickerState.selectedTokenNetwork || tokenPickerState.network || "numen";
-  const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
+  const readProvider = await getRpcProvider(network);
   const token = $("token")?.value.trim();
   if (!token || !ethers.isAddress(token)) {
     $("tokenBalance").textContent = "—";
@@ -1256,15 +1264,16 @@ async function readPool(token) {
     throw new Error("Enter a complete valid ERC-20 token contract address.");
   }
 
+  const readProvider = await getRpcProvider("numen");
   const pair = await getLivePair(token);
   if (pair === ethers.ZeroAddress) return null;
 
-  const code = await provider.getCode(pair);
+  const code = await readProvider.getCode(pair);
   if (!code || code === "0x") {
     throw new Error(`Factory returned ${shortAddr(pair)}, but that address has no contract code.`);
   }
 
-  const p = new ethers.Contract(pair, PAIR_ABI, provider);
+  const p = new ethers.Contract(pair, PAIR_ABI, readProvider);
 
   let t0, t1, reserves, total;
   try {
@@ -1278,7 +1287,7 @@ async function readPool(token) {
     throw new Error(`Pool contract read failed at ${shortAddr(pair)}: ${cleanRpcError(e)}`);
   }
 
-  const m = await tokenMeta(token);
+  const m = await tokenMetaWithProvider(token, readProvider);
   const nativeFirst = t0.toLowerCase() === nativeNUMN.toLowerCase();
   const tokenReserve = nativeFirst ? reserves[1] : reserves[0];
   const nativeReserve = nativeFirst ? reserves[0] : reserves[1];
@@ -1300,12 +1309,13 @@ async function readPool(token) {
 }
 async function renderPoolList() {
   const list = $("poolList");
-  if (!list || !provider) return;
+  if (!list) return;
 
   list.innerHTML = `<div class="pool-empty">Loading live pools…</div>`;
 
   try {
-    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+    const readProvider = await getRpcProvider("numen");
+    const f = new ethers.Contract(factory, FACTORY_ABI, readProvider);
     const total = Number(await f.allPairsLength());
     if (!total) {
       list.innerHTML = `<div class="pool-empty"><b>No pools yet</b><span>Create the first Native NUMN / ERC-20 pool above.</span></div>`;
@@ -1316,7 +1326,7 @@ async function renderPoolList() {
     const rows = [];
     for (let i = 0; i < count; i++) {
       const pairAddress = await f.allPairs(i);
-      const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
+      const pair = new ethers.Contract(pairAddress, PAIR_ABI, readProvider);
       const [t0, t1, reserves] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
       const t0IsNative = t0.toLowerCase() === nativeNUMN.toLowerCase();
       const t1IsNative = t1.toLowerCase() === nativeNUMN.toLowerCase();
@@ -1331,7 +1341,7 @@ async function renderPoolList() {
       let symbol = "TOKEN";
       let decimals = 18;
       try {
-        const m = await tokenMeta(tokenAddress);
+        const m = await tokenMetaWithProvider(tokenAddress, readProvider);
         symbol = m.symbol;
         decimals = m.dec;
       } catch {}
@@ -1372,7 +1382,8 @@ async function refreshPoolOverview() {
       await renderTscPoolList();
       return;
     }
-    const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+    const readProvider = await getRpcProvider("numen");
+    const f = new ethers.Contract(factory, FACTORY_ABI, readProvider);
     const total = await f.allPairsLength();
     const el = $("poolCount");
     if (el) el.textContent = `${total.toString()} pool${total === 1n ? "" : "s"}`;
@@ -1381,7 +1392,8 @@ async function refreshPoolOverview() {
     const el = $("poolCount");
     const networkLabel = activeNetworkMode === "tsc" ? "TSC" : "Numen";
     if (el) el.textContent = `${networkLabel} pool data unavailable`;
-    if (activeNetworkMode === "tsc") { const list = $("poolList"); if (list && !list.textContent.includes("TSC pool data unavailable")) list.innerHTML = `<div class="pool-empty"><b>TSC pool data unavailable</b><span>${escapeHtml(cleanRpcError(e))}. This is not a confirmed empty pool list.</span></div>`; }
+    const list = $("poolList");
+    if (list) list.innerHTML = `<div class="pool-empty"><b>${networkLabel} pool data unavailable</b><span>${escapeHtml(cleanRpcError(e))}. This is not a confirmed empty pool list.</span></div>`;
     console.warn(`${networkLabel} pool discovery failed:`, e);
   }
 }
@@ -1411,7 +1423,7 @@ async function renderPool(token) {
     }
     return;
   }
-  if (!provider || !ethers.isAddress(token)) {
+  if (!ethers.isAddress(token)) {
     $("poolCard")?.classList.add("hidden");
     return;
   }
@@ -1444,7 +1456,7 @@ async function renderPool(token) {
 async function quoteSwap() {
   const selectedNetwork = tokenPickerState.selectedTokenNetwork || tokenPickerState.network || "numen";
   lastQuote = null;
-  const readProvider = pickerProvider(selectedNetwork);
+  const readProvider = await getRpcProvider(selectedNetwork);
   if (!readProvider) return;
   if (selectedNetwork === "tsc") {
     const token = $("token").value.trim();
@@ -1555,14 +1567,15 @@ function setSwapMode(mode) {
 // Read-only checks run when a native buy fails preflight. Raw RPC text is kept
 // on purpose, so this report must not be passed through cleanRpcError().
 async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
+  const readProvider = await getRpcProvider("numen");
   const why = (e) => String(e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 100);
   const lines = [];
   const check = async (label, run) => {
     try { lines.push(`${label}: ${await run()}`); }
     catch (e) { lines.push(`${label}: FAILED - ${why(e)}`); }
   };
-  const call = async (tx, via = provider) => { await via.call({ from: user, ...tx }); return "OK"; };
-  const codeSize = async (address) => `${((await provider.getCode(address)).length - 2) / 2} bytes`;
+  const call = async (tx, via = readProvider) => { await via.call({ from: user, ...tx }); return "OK"; };
+  const codeSize = async (address) => `${((await readProvider.getCode(address)).length - 2) / 2} bytes`;
   const swapData = (minOut) => new ethers.Interface(ROUTER_ABI).encodeFunctionData("swapExactNUMNForTokens", [minOut, token, user, expiry]);
 
   // The three router addresses recorded in this repository are not interchangeable:
@@ -1576,9 +1589,9 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   ];
   for (const [label, address] of candidates) {
     await check(`router audit ${label}`, async () => {
-      const code = await provider.getCode(address);
+      const code = await readProvider.getCode(address);
       if (!code || code === "0x") return "NO CODE";
-      const c = new ethers.Contract(address, ROUTER_STATE_ABI, provider);
+      const c = new ethers.Contract(address, ROUTER_STATE_ABI, readProvider);
       const state = await Promise.allSettled([c.factory(), c.nativeNUMN(), c.wnumN(), c.feeRecipient()]);
       const values = state.map((x) => x.status === "fulfilled" ? String(x.value) : "unsupported");
       return `${(code.length - 2) / 2} bytes; factory/native/WNUMN/fee=${values.join("/")}`;
@@ -1586,16 +1599,16 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   }
 
   await check("wallet native NUMN balance", async () => {
-    const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, provider);
+    const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, readProvider);
     const [precompileBalance, evmBalance] = await Promise.all([
-      native.balanceOf(user), provider.getBalance(user)
+      native.balanceOf(user), readProvider.getBalance(user)
     ]);
     return `0x0802=${ethers.formatEther(precompileBalance)} NUMN; EVM=${ethers.formatEther(evmBalance)} NUMN; swap value=${ethers.formatEther(raw)} NUMN`;
   });
   await check("wallet has enough NUMN for swap value", async () => {
-    const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, provider);
+    const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, readProvider);
     const [precompileBalance, evmBalance] = await Promise.all([
-      native.balanceOf(user), provider.getBalance(user)
+      native.balanceOf(user), readProvider.getBalance(user)
     ]);
     if (precompileBalance < raw) throw new Error(`0x0802 balance ${ethers.formatEther(precompileBalance)} is below required ${ethers.formatEther(raw)} NUMN`);
     if (evmBalance < raw) throw new Error(`EVM balance ${ethers.formatEther(evmBalance)} is below msg.value ${ethers.formatEther(raw)} NUMN`);
@@ -1605,11 +1618,11 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   await check("1 router code", () => codeSize(nativeRouter));
   await check("2 pair code", () => codeSize(pair));
   await check("3 reserves vs balances", async () => {
-    const p = new ethers.Contract(pair, PAIR_ABI, provider);
+    const p = new ethers.Contract(pair, PAIR_ABI, readProvider);
     const [t0, reserves, nativeBal, tokenBal] = await Promise.all([
       p.token0(), p.getReserves(),
-      new ethers.Contract(nativeNUMN, ERC20_ABI, provider).balanceOf(pair),
-      new ethers.Contract(token, ERC20_ABI, provider).balanceOf(pair)
+      new ethers.Contract(nativeNUMN, ERC20_ABI, readProvider).balanceOf(pair),
+      new ethers.Contract(token, ERC20_ABI, readProvider).balanceOf(pair)
     ]);
     const nativeIs0 = t0.toLowerCase() === nativeNUMN.toLowerCase();
     return `NUMN ${reserves[nativeIs0 ? 0 : 1]}/${nativeBal}, token ${reserves[nativeIs0 ? 1 : 0]}/${tokenBal}`;
@@ -1630,7 +1643,7 @@ async function diagnoseNumenBuy({ token, pair, raw, net, fee, min, expiry }) {
   // deployed router, which must transfer native NUMN from its own execution
   // context to the pair, calculate output, and execute pair.swap atomically.
   await check("6 complete router swap, min=0", () => call({ to: nativeRouter, value: raw, data: swapData(0n) }));
-  await check("7 complete router swap, selected RPC", () => call({ to: nativeRouter, value: raw, data: swapData(min) }, new ethers.JsonRpcProvider(rpc)));
+  await check("7 complete router swap, selected RPC", () => call({ to: nativeRouter, value: raw, data: swapData(min) }, readProvider));
   return lines.join("\n");
 }
 
@@ -1640,7 +1653,7 @@ async function diagnoseNumenSell({ token, pair, received }) {
   // Each eth_call is an isolated simulation. A transferFrom eth_call cannot
   // leave state behind for a later pair.swap eth_call, so NO_INPUT from a
   // separate swap probe is expected and is NOT evidence of the live router bug.
-  const reader = new ethers.JsonRpcProvider(rpc);
+  const reader = await getRpcProvider("numen");
   const lines = [];
   const why = (e) => String(e?.reason || e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 140);
   try {
@@ -1678,17 +1691,18 @@ async function diagnoseNumenSell({ token, pair, received }) {
 async function diagnoseApproval(token, raw) {
   const why = (e) => String(e?.info?.error?.message || e?.error?.message || e?.shortMessage || e?.message || e).slice(0, 120);
   const lines = [];
+  const readProvider = await getRpcProvider("numen");
   const check = async (label, run) => {
     try { lines.push(`${label}: ${await run()}`); }
     catch (e) { lines.push(`${label}: FAILED - ${why(e)}`); }
   };
-  const publicRpc = new ethers.JsonRpcProvider(rpc);
+  const publicRpc = readProvider;
   const data = new ethers.Interface(ERC20_ABI).encodeFunctionData("approve", [nativeRouter, raw]);
   const tx = { from: user, to: token, data };
-  await check("A NUMN balance", async () => ethers.formatEther(await provider.getBalance(user)));
-  await check("B token code", async () => `${((await provider.getCode(token)).length - 2) / 2} bytes`);
-  await check("C current allowance", async () => String(await new ethers.Contract(token, ERC20_ABI, provider).allowance(user, nativeRouter)));
-  await check("D approve, wallet RPC", async () => { await provider.call(tx); return "OK"; });
+  await check("A NUMN balance", async () => ethers.formatEther(await readProvider.getBalance(user)));
+  await check("B token code", async () => `${((await readProvider.getCode(token)).length - 2) / 2} bytes`);
+  await check("C current allowance", async () => String(await new ethers.Contract(token, ERC20_ABI, readProvider).allowance(user, nativeRouter)));
+  await check("D approve, wallet RPC", async () => { await readProvider.call(tx); return "OK"; });
   await check("E approve, public RPC", async () => { await publicRpc.call(tx); return "OK"; });
   await check("F approve gas, public RPC", async () => String(await publicRpc.estimateGas(tx)));
   return lines.join("\n");
@@ -1702,15 +1716,16 @@ async function executeSwap() {
       const amount = $("swapAmount").value.trim();
       if (!ethers.isAddress(token) || !amount || Number(amount) <= 0) throw new Error("Enter a valid token and amount greater than zero.");
       const cfg = tscConfig();
-      const meta = await tokenMeta(token);
+      const tscReader = await getRpcProvider("tsc");
+      const meta = await tokenMetaWithProvider(token, tscReader);
       const router = tscRouter(signer);
-      const routerRead = tscRouter(await getRpcProvider("tsc"));
+      const routerRead = tscRouter(tscReader);
       const expiry = deadline();
       if (swapMode === "buy") {
         const raw = ethers.parseEther(amount);
-        const bal = await provider.getBalance(user);
+        const bal = await tscReader.getBalance(user);
         if (bal < raw) throw new Error("Insufficient TC balance for this swap.");
-        const pool = await tscReadPool(token, await getRpcProvider("tsc"));
+        const pool = await tscReadPool(token, tscReader);
         if (!pool) throw new Error("No TC/token pool exists. Create the pool and add liquidity first.");
         if (pool.nativeReserve <= 0n || pool.tokenReserve <= 0n) throw new Error("TC/token pool has no usable liquidity. Add liquidity before swapping.");
         const net = raw - raw * 5n / 10000n;
@@ -1718,8 +1733,8 @@ async function executeSwap() {
         if (out <= 0n) throw new Error("TSC pool has no usable liquidity.");
         const min = minAfterSlippage(out);
         const args = [min, token, user, expiry];
-        await router.swapExactTCForTokens.staticCall(...args, { value: raw });
-        const gasLimit = await realSafeGasLimit(router, "swapExactTCForTokens", args, { value: raw });
+        await routerRead.swapExactTCForTokens.staticCall(...args, { from: user, value: raw });
+        const gasLimit = await realSafeGasLimit(router, "swapExactTCForTokens", args, { value: raw }, tscReader);
         setStatus(`TSC preflight passed. Confirm ${amount} TC → ${meta.symbol} in your wallet…`);
         const tx = await router.swapExactTCForTokens(...args, { value: raw, gasLimit });
         setStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
@@ -1728,26 +1743,27 @@ async function executeSwap() {
       } else {
         const raw = ethers.parseUnits(amount, meta.dec);
         const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
-        const bal = await tokenC.balanceOf(user);
+        const tokenReader = new ethers.Contract(token, ERC20_ABI, tscReader);
+        const bal = await tokenReader.balanceOf(user);
         if (bal < raw) throw new Error(`Insufficient ${meta.symbol} balance.`);
-        const pool = await tscReadPool(token, provider);
+        const pool = await tscReadPool(token, tscReader);
         if (!pool) throw new Error("No TC/token pool exists for this token.");
         if (pool.nativeReserve <= 0n || pool.tokenReserve <= 0n) throw new Error("TC/token pool has no usable liquidity. Add liquidity before swapping.");
         const net = raw - raw * 5n / 10000n;
         const out = await routerRead.quote(net, token, cfg.contracts.wrappedTC);
         if (out <= 0n) throw new Error("TSC pool has no usable liquidity.");
         const min = minAfterSlippage(out);
-        let allowance = await tokenC.allowance(user, cfg.contracts.router);
+        let allowance = await tokenReader.allowance(user, cfg.contracts.router);
         if (allowance < raw) {
-          await tokenC.approve.staticCall(cfg.contracts.router, raw);
+          await tokenReader.approve.staticCall(cfg.contracts.router, raw, { from: user });
           setStatus(`Approve ${meta.symbol} for TSC Router…`);
           const approval = await tokenC.approve(cfg.contracts.router, raw);
           const ar = await approval.wait();
           if (!ar || Number(ar.status) !== 1) throw new Error("TSC token approval reverted.");
         }
         const args = [raw, min, token, user, expiry];
-        await router.swapExactTokensForTC.staticCall(...args);
-        const gasLimit = await realSafeGasLimit(router, "swapExactTokensForTC", args);
+        await routerRead.swapExactTokensForTC.staticCall(...args, { from: user });
+        const gasLimit = await realSafeGasLimit(router, "swapExactTokensForTC", args, {}, tscReader);
         setStatus(`TSC preflight passed. Confirm ${meta.symbol} → TC in your wallet…`);
         const tx = await router.swapExactTokensForTC(...args, { gasLimit });
         setStatus(`Submitted: <a href="${tscExplorerTx(tx.hash)}" target="_blank" rel="noopener noreferrer">${shortAddr(tx.hash)}</a>`);
@@ -1773,15 +1789,17 @@ async function executeSwap() {
     }
 
     step = "token details read";
-    const m = await tokenMeta(token);
+    const readProvider = await getRpcProvider("numen");
+    const m = await tokenMetaWithProvider(token, readProvider);
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
+    const routerRead = new ethers.Contract(nativeRouter, ROUTER_ABI, readProvider);
     const expiry = deadline();
 
     if (swapMode === "buy") {
       const raw = ethers.parseEther(amount);
       if (raw <= 0n) throw new Error("NUMN amount must be greater than 0.");
       step = "NUMN balance read";
-      const balance = await provider.getBalance(user);
+      const balance = await readProvider.getBalance(user);
       if (balance < raw) throw new Error(`Insufficient NUMN balance. Need ${ethers.formatEther(raw)} NUMN, have ${ethers.formatEther(balance)} NUMN.`);
 
       step = "pool lookup";
@@ -1792,7 +1810,7 @@ async function executeSwap() {
       const net = raw - fee;
       if (net <= 0n) throw new Error("Swap amount is too small after platform fee.");
       step = "price quote";
-      const out = await router.quote(net, nativeNUMN, token);
+      const out = await routerRead.quote(net, nativeNUMN, token);
       const min = minAfterSlippage(out);
       if (out <= 0n) throw new Error("Pool has no usable liquidity for this swap.");
 
@@ -1826,7 +1844,8 @@ async function executeSwap() {
       if (raw <= 0n) throw new Error(`${m.symbol} amount must be greater than 0.`);
       const tokenC = new ethers.Contract(token, ERC20_ABI, signer);
       step = "token balance read";
-      const tokenBalance = await tokenC.balanceOf(user);
+      const tokenReader = new ethers.Contract(token, ERC20_ABI, readProvider);
+      const tokenBalance = await tokenReader.balanceOf(user);
       if (tokenBalance < raw) throw new Error(`Insufficient ${m.symbol} balance. Need ${ethers.formatUnits(raw, m.dec)} ${m.symbol}, have ${ethers.formatUnits(tokenBalance, m.dec)} ${m.symbol}.`);
 
       step = "pool lookup";
@@ -1836,7 +1855,7 @@ async function executeSwap() {
       const fee = feeFromAmount(raw);
       const net = raw - fee;
       if (net <= 0n) throw new Error("Swap amount is too small after platform fee.");
-      const routerRead = new ethers.Contract(nativeRouter, ROUTER_ABI, provider);
+      const routerRead = new ethers.Contract(nativeRouter, ROUTER_ABI, readProvider);
       step = "price quote";
       const out = await routerRead.quote(net, token, nativeNUMN);
       const min = minAfterSlippage(out);
@@ -1844,11 +1863,11 @@ async function executeSwap() {
 
       try {
       step = "token approval";
-      let allowance = await tokenC.allowance(user, nativeRouter);
+      let allowance = await tokenReader.allowance(user, nativeRouter);
       if (allowance < raw) {
         // Simulate approval before broadcasting it. Approval failures should not
         // turn into a second wallet transaction that is known to be invalid.
-        await tokenC.approve.staticCall(nativeRouter, raw);
+        await tokenReader.approve.staticCall(nativeRouter, raw, { from: user });
         setStatus(`Approve ${m.symbol} in your wallet…`);
         const approval = await tokenC.approve(nativeRouter, raw);
         const approvalReceipt = await approval.wait();
@@ -2026,14 +2045,14 @@ async function validateLiquidityInputs() {
   catch { throw new Error("Invalid NUMN amount."); }
   if (rawNumN <= 0n) throw new Error("NUMN amount must be greater than 0.");
 
-  const m = await tokenMeta(token);
+  const m = await tokenMetaWithProvider(token, readProvider);
   let rawToken;
   try { rawToken = ethers.parseUnits(tokenText, m.dec); }
   catch { throw new Error(`Invalid ${m.symbol} amount.`); }
   if (rawToken <= 0n) throw new Error(`${m.symbol} amount must be greater than 0.`);
 
   const [nativeBalance, tokenBalance] = await Promise.all([
-    provider.getBalance(user),
+    readProvider.getBalance(user),
     m.c.balanceOf(user)
   ]);
 
@@ -2053,11 +2072,11 @@ async function validateLiquidityInputs() {
 // the live RPC. The selected gas limit is derived from the real RPC response;
 // no mock gas number is used.
 // Asks the node which inner call of a failed simulation reverted. Read-only.
-async function traceFailure(tx) {
+async function traceFailure(tx, readProvider = null) {
   const names = { [nativeRouter.toLowerCase()]: "ROUTER", [nativeNUMN.toLowerCase()]: "0x0802", [String(user).toLowerCase()]: "YOU" };
   const name = (a) => names[String(a).toLowerCase()] || shortAddr(a);
   try {
-    const trace = await new ethers.JsonRpcProvider(rpc).send("debug_traceCall", [
+    const trace = await (readProvider || await getRpcProvider("numen")).send("debug_traceCall", [
       { from: tx.from, to: tx.to, data: tx.data, value: ethers.toQuantity(tx.value || 0n) },
       "latest",
       { tracer: "callTracer" }
@@ -2074,7 +2093,8 @@ async function traceFailure(tx) {
   }
 }
 
-async function realSafeGasLimit(contract, method, args = [], overrides = {}, simulationProvider = provider) {
+async function realSafeGasLimit(contract, method, args = [], overrides = {}, simulationProvider = null) {
+  simulationProvider = simulationProvider || await getRpcProvider(activeNetworkMode === "tsc" ? "tsc" : "numen");
   const populated = await contract[method].populateTransaction(...args, overrides);
 
   // IMPORTANT: provider.call/eth_estimateGas must simulate from the connected
@@ -2090,7 +2110,7 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}, sim
   } catch (error) {
     const detail = cleanRpcError(error);
     const data = extractRevertData(error);
-    const trace = String(simulationTx.to).toLowerCase() === nativeRouter.toLowerCase() ? await traceFailure(simulationTx) : "";
+    const trace = String(simulationTx.to).toLowerCase() === nativeRouter.toLowerCase() ? await traceFailure(simulationTx, simulationProvider) : "";
     const report = new Error(`Preflight eth_call failed for ${method}. ${detail}${data ? ` Revert data: ${data.slice(0, 138)}.` : ""} ${trace}`);
     report.isReport = true;
     throw report;
@@ -2108,10 +2128,15 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}, sim
   try { latest = await simulationProvider.getBlock("latest"); } catch {}
   const blockGasLimit = latest?.gasLimit ? BigInt(latest.gasLimit) : null;
 
-  // Normal DEX pool creation/liquidity calls should not need tens of millions
-  // of gas. If Frontier reports an outlier, re-estimate with real RPC gas caps.
-  if (estimated > 8_000_000n) {
-    const probes = [1_500_000n, 2_000_000n, 2_500_000n, 3_000_000n, 4_000_000n, 6_000_000n, 8_000_000n];
+  if (!blockGasLimit || blockGasLimit <= 100_000n) {
+    throw new Error("RPC did not return a valid current block gas limit; refusing to guess a transaction gas ceiling.");
+  }
+  const maxTxGas = (blockGasLimit * 90n) / 100n;
+
+  // If a client reports an outlier estimate, probe ceilings derived from this
+  // network's current block gas limit; never apply a hard-coded Numen cap to TSC.
+  if (estimated > maxTxGas) {
+    const probes = [25n, 40n, 55n, 70n, 85n].map(pct => (blockGasLimit * pct) / 100n);
     let found = null;
     for (const cap of probes) {
       try {
@@ -2127,29 +2152,29 @@ async function realSafeGasLimit(contract, method, args = [], overrides = {}, sim
     if (found !== null) estimated = found;
   }
 
-  if (blockGasLimit && estimated >= blockGasLimit) {
-    throw new Error(`RPC gas estimate ${estimated.toString()} is at/above the current Numen block gas limit. Transaction blocked.`);
+  if (estimated <= 0n || estimated >= blockGasLimit) {
+    throw new Error(`RPC gas estimate ${estimated.toString()} is invalid or at/above the current ${activeNetworkMode.toUpperCase()} block gas limit. Transaction blocked.`);
   }
 
-  // Small deterministic headroom over the real estimate. This is a gas-limit
-  // adjustment only; the wallet/RPC still determines the live gas price.
+  // Small deterministic headroom over the real estimate; stay below 90% of
+  // the observed current block gas limit on either network.
   const gasLimit = (estimated * 115n) / 100n + 25_000n;
-  if (gasLimit > 8_000_000n) {
-    throw new Error(`Numen RPC returned an unsafe gas estimate (${estimated.toString()}). Transaction blocked instead of requesting an excessive fee.`);
+  if (gasLimit > maxTxGas) {
+    throw new Error(`${activeNetworkMode.toUpperCase()} RPC returned a gas estimate requiring ${gasLimit.toString()} gas, above the safe 90% block-limit ceiling (${maxTxGas.toString()}). Transaction blocked.`);
   }
 
   return gasLimit;
 }
 
 async function verifyNativePair(token, pairAddress) {
-  if (!provider) throw new Error("RPC provider is not ready.");
+  const readProvider = await getRpcProvider("numen");
   if (!ethers.isAddress(token) || !ethers.isAddress(pairAddress) || pairAddress === ethers.ZeroAddress) {
     throw new Error("Invalid native NUMN pair address.");
   }
-  const code = await provider.getCode(pairAddress);
+  const code = await readProvider.getCode(pairAddress);
   if (!code || code === "0x") throw new Error(`Factory returned ${shortAddr(pairAddress)}, but no pair contract code exists there.`);
 
-  const pair = new ethers.Contract(pairAddress, PAIR_ABI, provider);
+  const pair = new ethers.Contract(pairAddress, PAIR_ABI, readProvider);
   const [t0, t1] = await Promise.all([pair.token0(), pair.token1()]);
   const ok =
     (t0.toLowerCase() === nativeNUMN.toLowerCase() && t1.toLowerCase() === token.toLowerCase()) ||
@@ -2161,7 +2186,8 @@ async function verifyNativePair(token, pairAddress) {
 }
 
 async function factoryGetNativePair(token) {
-  const f = new ethers.Contract(factory, FACTORY_ABI, provider);
+  const readProvider = await getRpcProvider("numen");
+  const f = new ethers.Contract(factory, FACTORY_ABI, readProvider);
   try {
     return await f.getPair(nativeNUMN, token);
   } catch (firstError) {
@@ -2176,7 +2202,8 @@ async function factoryGetNativePair(token) {
 }
 
 async function getLivePair(token) {
-  if (!provider || !ethers.isAddress(token)) return ethers.ZeroAddress;
+  if (!ethers.isAddress(token)) return ethers.ZeroAddress;
+  await getRpcProvider("numen");
 
   try {
     const pair = await factoryGetNativePair(token);
@@ -2365,15 +2392,16 @@ async function createPair() {
 }
 
 async function preflightNativeLiquidity({ token, pair, rawNumN, rawToken, expiry }) {
-  if (!provider || !user) throw new Error("Connect the wallet before liquidity preflight.");
+  if (!user) throw new Error("Connect the wallet before liquidity preflight.");
+  const readProvider = await getRpcProvider("numen");
 
-  const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, provider);
-  const tokenC = new ethers.Contract(token, ERC20_ABI, provider);
-  const pairC = new ethers.Contract(pair, PAIR_ABI, provider);
+  const native = new ethers.Contract(nativeNUMN, NATIVE_ERC20_ABI, readProvider);
+  const tokenC = new ethers.Contract(token, ERC20_ABI, readProvider);
+  const pairC = new ethers.Contract(pair, PAIR_ABI, readProvider);
 
   const [evmNativeUser, nativeUser, nativePair, tokenUser, reserves] =
     await Promise.all([
-      provider.getBalance(user),
+      readProvider.getBalance(user),
       native.balanceOf(user),
       native.balanceOf(pair),
       tokenC.balanceOf(user),
@@ -2426,10 +2454,11 @@ async function addLiquidity() {
     const { token, rawNumN, rawToken, meta } = await validateLiquidityInputs();
     const pair = await ensurePair(token);
     await verifyNativePair(token, pair);
-    const pairCode = await provider.getCode(pair);
+    const readProvider = await getRpcProvider("numen");
+    const pairCode = await readProvider.getCode(pair);
     if (!pairCode || pairCode === "0x") throw new Error(`Pair ${shortAddr(pair)} has no on-chain contract code.`);
 
-    const plan = await readLiquidityPlan({ prov: provider, pair, pairAbi: PAIR_ABI, nativeAddress: nativeNUMN, native: rawNumN, token: rawToken });
+    const plan = await readLiquidityPlan({ prov: readProvider, pair, pairAbi: PAIR_ABI, nativeAddress: nativeNUMN, native: rawNumN, token: rawToken });
     const bps = BigInt(slippageBps());
     if ((rawNumN - plan.useNative) * 10000n > rawNumN * bps || (rawToken - plan.useToken) * 10000n > rawToken * bps) {
       throw new Error(`Amounts do not match the pool ratio, so the extra would be lost to the pool. For ${ethers.formatUnits(rawToken, meta.dec)} ${meta.symbol}, use ${ethers.formatEther(plan.matchNative)} NUMN.`);
@@ -2468,6 +2497,32 @@ async function addLiquidity() {
   }
 }
 
+function formatLpBalance(raw) {
+  // LP tokens use 18 decimals in both supplied pair implementations.
+  // Keep enough precision to display tiny non-zero balances instead of rounding them to 0.
+  const exact = ethers.formatUnits(raw, 18);
+  if (BigInt(raw) === 0n) return "0";
+  return exact.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+}
+
+async function readCurrentLpPosition(token) {
+  if (!ethers.isAddress(token)) throw new Error("Enter a valid pool token address.");
+  if (activeNetworkMode === "tsc") {
+    const readProvider = await getRpcProvider("tsc");
+    const pool = await tscReadPool(token);
+    if (!pool) throw new Error("No TSC TC/token pool exists for this token.");
+    const pair = new ethers.Contract(pool.pair, TSC_PAIR_ABI, readProvider);
+    const [balance, decimals] = await Promise.all([pair.balanceOf(user), pair.decimals().catch(() => 18)]);
+    return { network: "tsc", pair: pool.pair, balance, decimals: Number(decimals), router: tscConfig().contracts.router };
+  }
+  const readProvider = await getRpcProvider("numen");
+  const pool = await readPool(token);
+  if (!pool) throw new Error("No on-chain Numen pool exists for this token.");
+  const pair = new ethers.Contract(pool.pair, PAIR_ABI, readProvider);
+  const [balance, decimals] = await Promise.all([pair.balanceOf(user), pair.decimals().catch(() => 18)]);
+  return { network: "numen", pair: pool.pair, balance, decimals: Number(decimals), router: nativeRouter };
+}
+
 async function loadLiquidityInfo() {
   if (activeNetworkMode === "tsc" && provider && user) {
     const token = $("liqToken").value.trim();
@@ -2485,9 +2540,9 @@ async function loadLiquidityInfo() {
       }
       const pair = new ethers.Contract(p.pair, TSC_PAIR_ABI, await getRpcProvider("tsc"));
       const lp = await pair.balanceOf(user);
-      $("lpBalance").textContent = `${fmt(ethers.formatEther(lp), 6)} TLP`;
+      $("lpBalance").textContent = `${formatLpBalance(lp)} TLP`;
       $("pairForRemove").textContent = shortAddr(p.pair);
-      setLiqStatus(lp > 0n ? `Live TSC LP position: ${fmt(ethers.formatEther(lp), 6)} TLP.` : "Pool exists; this wallet has no TSC LP tokens.", lp > 0n ? "ok" : "");
+      setLiqStatus(lp > 0n ? `Live TSC LP position: ${formatLpBalance(lp)} TLP.` : "Pool exists; this wallet has no TSC LP tokens.", lp > 0n ? "ok" : "");
     } catch (e) {
       $("lpBalance").textContent = "Read error";
       $("pairForRemove").textContent = "—";
@@ -2518,11 +2573,12 @@ async function loadLiquidityInfo() {
       return;
     }
 
-    const pair = new ethers.Contract(p.pair, PAIR_ABI, provider);
+    const readProvider = await getRpcProvider("numen");
+    const pair = new ethers.Contract(p.pair, PAIR_ABI, readProvider);
     const lp = await pair.balanceOf(user);
 
     $("lpBalance").textContent =
-      `${fmt(ethers.formatEther(lp), 6)} NLP`;
+      `${formatLpBalance(lp)} NLP`;
 
     $("pairForRemove").textContent =
       shortAddr(p.pair);
@@ -2534,7 +2590,7 @@ async function loadLiquidityInfo() {
       );
     } else {
       setLiqStatus(
-        `Live LP position: ${fmt(ethers.formatEther(lp), 6)} NLP.`,
+        `Live LP position: ${formatLpBalance(lp)} NLP.`,
         "ok"
       );
     }
@@ -2572,11 +2628,15 @@ async function removeLiquidity() {
     const p = await readPool(token);
     if (!p) throw new Error("No on-chain pool exists for this token.");
 
-    const lpRaw = ethers.parseUnits(lpText, 18);
-    if (lpRaw <= 0n) throw new Error("LP amount must be greater than zero.");
+    const numenReader = await getRpcProvider("numen");
+    const pairReader = new ethers.Contract(p.pair, PAIR_ABI, numenReader);
+    const lpDecimals = Number(await pairReader.decimals().catch(() => 18));
+    if (!Number.isInteger(lpDecimals) || lpDecimals < 0 || lpDecimals > 36) throw new Error("Unsupported Numen LP token decimals.");
+    const lpRaw = ethers.parseUnits(lpText, lpDecimals);
+    if (lpRaw <= 0n) throw new Error("LP amount is below the smallest transferable LP unit.");
 
     const pair = new ethers.Contract(p.pair, PAIR_ABI, signer);
-    const currentLp = await pair.balanceOf(user);
+    const currentLp = await pairReader.balanceOf(user);
 
     if (currentLp < lpRaw) {
       throw new Error(
@@ -2584,7 +2644,7 @@ async function removeLiquidity() {
       );
     }
 
-    const allowance = await pair.allowance(user, nativeRouter);
+    const allowance = await pairReader.allowance(user, nativeRouter);
 
     if (allowance < lpRaw) {
       await pair.approve.staticCall(nativeRouter, lpRaw);
@@ -2596,7 +2656,7 @@ async function removeLiquidity() {
 
     const router = new ethers.Contract(nativeRouter, ROUTER_ABI, signer);
 
-    const [minNUMN, minToken] = await readRemovalMins({ prov: provider, pair: p.pair, pairAbi: PAIR_ABI, nativeAddress: nativeNUMN, tokenAddress: token, lp: lpRaw });
+    const [minNUMN, minToken] = await readRemovalMins({ prov: numenReader, pair: p.pair, pairAbi: PAIR_ABI, nativeAddress: nativeNUMN, tokenAddress: token, lp: lpRaw });
     try {
       await router.removeLiquidityNUMN.staticCall(
         token, lpRaw, minNUMN, minToken, user, deadline()
@@ -2611,7 +2671,9 @@ async function removeLiquidity() {
     const gasLimit = await realSafeGasLimit(
       router,
       "removeLiquidityNUMN",
-      [token, lpRaw, minNUMN, minToken, user, removeDeadline]
+      [token, lpRaw, minNUMN, minToken, user, removeDeadline],
+      {},
+      numenReader
     );
 
     setLiqStatus(`Live removal preflight passed. Gas limit ${gasLimit.toString()}. Confirm liquidity removal in your wallet…`);
@@ -2667,24 +2729,6 @@ function rpcEndpoints(network) {
   return urls.map((url, i) => ({ url, label: i ? "TSC fallback" : "TSC primary" }));
 }
 
-function pickerProvider(network) {
-  if (tokenPickerState.providers[network]) return tokenPickerState.providers[network];
-  const expected = network === "tsc" ? 330844 : Number(chainId);
-  const endpoints = rpcEndpoints(network);
-  const children = endpoints.map((endpoint, index) => ({
-    provider: makeRpcProvider(endpoint.url, network, expected),
-    priority: index,
-    weight: 1,
-    stallTimeout: 1200
-  }));
-  if (!children.length) throw new Error(`No ${network.toUpperCase()} RPC endpoint is configured.`);
-  const manager = children.length === 1
-    ? children[0].provider
-    : new ethers.FallbackProvider(children, expected, { quorum: 1 });
-  tokenPickerState.providers[network] = manager;
-  return manager;
-}
-
 async function validateRpcNetwork(network) {
   const expected = network === "tsc" ? 330844 : Number(chainId);
   const endpoints = rpcEndpoints(network);
@@ -2736,7 +2780,7 @@ async function pickerTokenMeta(token, readProvider) {
 async function discoverPickerTokens(network) {
   const cached = tokenPickerState.cache[network];
   if (cached && Date.now() - cached.at < 60_000) return cached.rows;
-  const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
+  const readProvider = await getRpcProvider(network);
   const cfg = network === "tsc" ? window.TSC_DEPLOYMENT_MANIFEST : null;
   const factoryAddress = network === "tsc" ? cfg.contracts.factory : factory;
   const nativeAddress = network === "tsc" ? cfg.contracts.wrappedTC : nativeNUMN;
@@ -2788,7 +2832,7 @@ function renderTokenPickerList() {
   if (user && provider && ((activeNetworkMode === "numen" && tokenPickerState.network === "numen") || (activeNetworkMode === "tsc" && tokenPickerState.network === "tsc"))) {
     rows.slice(0, 25).forEach(async row => {
       try {
-        const balanceProvider = pickerProvider(tokenPickerState.network);
+        const balanceProvider = await getRpcProvider(tokenPickerState.network);
         const c = new ethers.Contract(row.address, ERC20_ABI, balanceProvider);
         const bal = await c.balanceOf(user);
         const target = list.querySelector(`[data-picker-balance="${row.address}"]`);
@@ -2836,7 +2880,7 @@ async function selectSwapToken(address) {
   try {
     const network = tokenPickerState.network;
     tokenPickerState.selectedTokenNetwork = network;
-    const readProvider = network === "tsc" ? await getRpcProvider("tsc") : pickerProvider(network);
+    const readProvider = await getRpcProvider(network);
     const meta = await pickerTokenMeta(address, readProvider);
     $("token").value = address;
     const nativeSymbol = network === "tsc" ? "TC" : "NUMN";
@@ -2865,7 +2909,7 @@ async function loadManualSwapToken() {
   const address = $("token").value.trim();
   if (!ethers.isAddress(address)) { setStatus("Enter a valid token contract address.", "error"); return; }
   try {
-    const meta = await pickerTokenMeta(address, pickerProvider(tokenPickerState.selectedTokenNetwork));
+    const meta = await pickerTokenMeta(address, await getRpcProvider(tokenPickerState.selectedTokenNetwork));
     if (swapMode === "buy") { $("receiveSymbol").textContent = meta.symbol; $("receiveIcon").textContent = meta.symbol.slice(0, 1).toUpperCase(); }
     else { $("paySymbol").textContent = meta.symbol; $("payIcon").textContent = meta.symbol.slice(0, 1).toUpperCase(); }
     $("tokenName").textContent = `${meta.name} · ${meta.dec} decimals`;
@@ -2918,17 +2962,6 @@ async function probeRpcHealth() {
       const block = await readProvider.getBlockNumber();
       return `${name}: live · #${block} · ${Math.round(performance.now() - started)} ms`;
     } catch (primaryError) {
-      if (network === "tsc") {
-        const fallbackUrl = window.TSC_CHAIN_CONFIG?.fallbackRpc || window.TSC_DEPLOYMENT_MANIFEST?.network?.rpc;
-        if (fallbackUrl && fallbackUrl !== window.TSC_CHAIN_CONFIG?.rpc) {
-          try {
-            const fallback = new ethers.JsonRpcProvider(fallbackUrl, { name: "tsc-mainnet-fallback", chainId: 330844 }, { staticNetwork: true, batchMaxCount: 1 });
-            const block = await fallback.getBlockNumber();
-            tokenPickerState.providers.tsc = fallback;
-            return `TSC: live fallback · #${block} · ${Math.round(performance.now() - started)} ms`;
-          } catch (fallbackError) { return `TSC: unavailable (${cleanRpcError(fallbackError)})`; }
-        }
-      }
       return `${name}: unavailable (${cleanRpcError(primaryError)})`;
     }
   };
@@ -2942,14 +2975,11 @@ async function init() {
   // The previous order called resolveNativeRouter() while provider was null,
   // which made every valid router appear to be undeployed.
   try {
-    provider = new ethers.JsonRpcProvider(
-      rpc,
-      { name: chainName.toLowerCase().replace(/\s+/g, "-"), chainId },
-      { staticNetwork: true, batchMaxCount: 1 }
-    );
-    await provider.getBlockNumber();
+    const readProvider = await getRpcProvider("numen");
+    provider = readProvider;
+    await readProvider.getBlockNumber();
   } catch (e) {
-    setPoolStatus(`RPC read error: ${e.shortMessage || e.message}`, "error");
+    setPoolStatus(`Numen RPC read error: ${cleanRpcError(e)}`, "error");
   }
 
   try { await getRpcProvider("tsc"); }
@@ -3060,21 +3090,35 @@ async function init() {
   $("liqToken").addEventListener("change", loadLiquidityInfo);
   $("loadLiq").addEventListener("click", loadLiquidityInfo);
   $("removeLpMax").addEventListener("click", async () => {
-    if (!provider || !user) return;
+    if (!user) {
+      setLiqStatus("Connect your wallet first to read your LP position.", "error");
+      return;
+    }
     const token = $("liqToken").value.trim();
-    if (!ethers.isAddress(token)) return;
+    if (!ethers.isAddress(token)) {
+      setLiqStatus("Enter the pool token address before selecting MAX LP.", "error");
+      return;
+    }
     try {
-      const p = await readPool(token);
-      if (!p) return;
-      const pair = new ethers.Contract(p.pair, PAIR_ABI, provider);
-      const lp = await pair.balanceOf(user);
-      $("removeLp").value = ethers.formatEther(lp);
-    } catch {}
+      const position = await readCurrentLpPosition(token);
+      if (position.balance <= 0n) {
+        $("removeLp").value = "";
+        setLiqStatus("This wallet has zero LP token units in this pool. There is nothing to remove.", "error");
+        return;
+      }
+      // Fill the exact on-chain amount; do not round to the six-decimal display precision.
+      $("removeLp").value = ethers.formatUnits(position.balance, position.decimals);
+      $("lpBalance").textContent = `${formatLpBalance(position.balance)} ${position.network === "tsc" ? "TLP" : "NLP"}`;
+      $("pairForRemove").textContent = shortAddr(position.pair);
+      setLiqStatus(`MAX selected: ${formatLpBalance(position.balance)} LP. Review the amount, then press Remove liquidity.`, "ok");
+    } catch (error) {
+      setLiqStatus(cleanRpcError(error), "error");
+    }
   });
 
   $("buyMax").addEventListener("click", async () => {
     if (!user) return;
-    const b = await pickerProvider(tokenPickerState.selectedTokenNetwork || "numen").getBalance(user);
+    const b = await (await getRpcProvider(tokenPickerState.selectedTokenNetwork || "numen")).getBalance(user);
     $("swapAmount").value = ethers.formatEther(b * 98n / 100n);
     quoteSwap();
   });
@@ -3084,7 +3128,7 @@ async function init() {
     const token = $("token").value.trim();
     if (!ethers.isAddress(token)) return;
     try {
-      const m = await pickerTokenMeta(token, pickerProvider(tokenPickerState.selectedTokenNetwork || "numen"));
+      const m = await pickerTokenMeta(token, await getRpcProvider(tokenPickerState.selectedTokenNetwork || "numen"));
       const b = await m.c.balanceOf(user);
       $("swapAmount").value = ethers.formatUnits(b, m.dec);
       quoteSwap();
