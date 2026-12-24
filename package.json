@@ -7,9 +7,10 @@
     "deploy": "hardhat run scripts/deploy.js --network numen",
     "deploy-native": "hardhat run scripts/deploy-native-router.js --network numen",
     "check:frontend": "node scripts/check-frontend.js",
-    "check": "npm run check:frontend && npm run check:tsc-abi && npm run check:rpc-wallet",
+    "check": "npm run check:frontend && npm run check:tsc-abi && npm run check:rpc-wallet && npm run check:source-audit",
     "check:tsc-abi": "node scripts/check-tsc-frontend-abi.js",
-    "check:rpc-wallet": "node scripts/check-rpc-wallet-regressions.js"
+    "check:rpc-wallet": "node scripts/check-rpc-wallet-regressions.js",
+    "check:source-audit": "node scripts/source-audit.js"
   },
   "devDependencies": {
     "dotenv": "^16.4.5",
