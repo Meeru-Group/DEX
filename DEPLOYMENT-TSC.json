@@ -8,8 +8,7 @@
       "name": "TTcoin",
       "symbol": "TC",
       "decimals": 18
-    },
-    "fallbackRpc": "https://330844.rpc.thirdweb.com"
+    }
   },
   "deployer": "0x24378e467264744246C12e1a8B003Af97C1393Cb",
   "feeRecipient": "0x24378e467264744246C12e1a8B003Af97C1393Cb",

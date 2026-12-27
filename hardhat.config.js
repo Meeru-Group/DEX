@@ -19,7 +19,7 @@ module.exports = {
     // TSC is configured as a separate network only. Existing Numen deploy scripts
     // continue to target `numen`; TSC deployment requires explicit env credentials.
     tsc: {
-      url: process.env.TSC_RPC || "https://330844.rpc.thirdweb.com",
+      url: process.env.TSC_RPC || "https://mainnet-rpc.tscscan.com",
       chainId: 330844,
       accounts: process.env.TSC_DEPLOYER_PRIVATE_KEY ? [process.env.TSC_DEPLOYER_PRIVATE_KEY] : [],
     },

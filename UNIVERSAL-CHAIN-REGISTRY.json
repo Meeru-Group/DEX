@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "project": "WTMR Universal Multi-Chain DEX",
+  "phase": 1,
+  "deploymentPolicy": {
+    "mainnetOnly": true,
+    "deploymentsAuthorized": false,
+    "tradingEnabledOnlyAfterVerification": true
+  },
+  "chains": [
+    {
+      "key": "numen",
+      "name": "Numen Mainnet",
+      "chainId": 32026,
+      "nativeCurrency": {
+        "name": "Numen",
+        "symbol": "NUMN",
+        "decimals": 18
+      },
+      "rpc": "https://rpc.numen-network.org",
+      "nativeAssetInterface": "0x0000000000000000000000000000000000000802",
+      "wtmr": "0xA1795B3C6f74866C7Def1Df390F9E2e403DCA2e9",
+      "legacy": {
+        "factory": "0x1125b46b31122cf5b99DFEb4575022df5b0f89b8",
+        "router": "0x9159bd24e85f9ab149dcebd6008734ee61d40ba5",
+        "wrappedNative": "0x2c1BE029955c71E07064Fdba793609D719B218CE"
+      },
+      "feeRecipient": "0x0dB8300836bd652c361C4158A8e69167Cf33571F",
+      "status": "legacy configuration retained; router/factory bytecode and constructor state not independently verified in this build",
+      "tradingEnabled": false
+    },
+    {
+      "key": "tsc",
+      "name": "TSC Mainnet",
+      "chainId": 330844,
+      "nativeCurrency": {
+        "name": "TTcoin",
+        "symbol": "TC",
+        "decimals": 18
+      },
+      "rpc": "https://mainnet-rpc.tscscan.com",
+      "wtmr": "0x21a5A2c8CBd83a6e68b4B14da81DBf6C80dbd57a",
+      "legacy": {
+        "factory": "0x20bb7aD9637e31f19aBbb28E3D5a214B9B164Db1",
+        "router": "0xCbD247Aa8F060ed8c612159B6f1713Eae59ad1F4",
+        "wrappedNative": "0x3d072d68bAeC66f4C99646e5C14E9abcBDE2c097"
+      },
+      "status": "legacy deployment metadata present; current router wraps TC; native-only design not implemented",
+      "tradingEnabled": false
+    },
+    {
+      "key": "ibvm",
+      "name": "IBVM Mainnet",
+      "chainId": null,
+      "nativeCurrency": {
+        "name": null,
+        "symbol": null,
+        "decimals": null
+      },
+      "rpc": null,
+      "wtmr": "0xD9146Aa70d36708E8a42bed356937C4190cB93E4",
+      "legacy": {
+        "factory": null,
+        "router": null,
+        "wrappedNative": null
+      },
+      "status": "BLOCKED: requested chainId 2107 conflicts with published network information identifying 2105 as IBVM Mainnet; supplied WTMR address must be checked on 2105 before integration",
+      "tradingEnabled": false,
+      "requestedChainId": 2107,
+      "mainnetCandidate": {
+        "chainId": 2105,
+        "rpc": "https://rpc-mainnet.ibvm.io",
+        "nativeCurrency": {
+          "name": "IBVM",
+          "symbol": "IBVM",
+          "decimals": 18
+        },
+        "explorer": "https://ibvmscan.io",
+        "evidence": "Official IBVM documentation search result identifies 2105 as mainnet; 2107 is listed as testnet by independent explorer/network index."
+      }
+    }
+  ],
+  "bridge": {
+    "available": false,
+    "provider": null,
+    "message": "Unavailable until a messaging protocol, verifier, finality model, replay protection and recovery design are selected and independently reviewed."
+  }
+}
