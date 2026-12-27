@@ -5,6 +5,8 @@ const root = path.join(__dirname, "..");
 const router = fs.readFileSync(path.join(root, "contacts", "NumenNativeRouter.sol"), "utf8");
 const app = fs.readFileSync(path.join(root, "frontend", "app.js"), "utf8");
 const config = fs.readFileSync(path.join(root, "frontend", "config.js"), "utf8");
+const tscConfig = fs.readFileSync(path.join(root, "frontend", "tsc-chain-config.example.js"), "utf8");
+const sdk = fs.readFileSync(path.join(root, "frontend", "universal", "sdk.js"), "utf8");
 const hardhat = fs.readFileSync(path.join(root, "hardhat.config.js"), "utf8");
 const manifestPath = path.join(root, "DEPLOYMENT-NATIVE-WNUMN-ROUTER.json");
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -14,6 +16,11 @@ function mustContain(text, needle, label) {
 }
 
 mustContain(router, "function addLiquidityWNUMN(", "WNUMN liquidity function");
+if (!tscConfig.includes("tradingEnabled: false") || !tscConfig.includes("enabled: false")) {
+  throw new Error("TSC example configuration must remain disabled until direct-native settlement verification.");
+}
+mustContain(sdk, "writesAllowed: false", "read-only SDK cannot unlock writes");
+mustContain(sdk, "nativeAssetInterface: false", "native settlement proof remains blocked");
 mustContain(router, "uint256 wnumNAmount", "separate WNUMN amount");
 mustContain(router, "uint256 tokenAmount", "separate token amount");
 mustContain(router, "using SafeERC20 for IERC20;", "SafeERC20");
@@ -56,5 +63,16 @@ if (configuredRouter && manifestRouter) {
 } else if (manifestRouter && manifest?.status === "deployed-and-verified-by-deployment-script" && manifestHash) {
   console.warn("Verified deployment exists in the manifest, but frontend/config.js is intentionally waiting for the current router deployment.");
 }
+
+
+const registry = JSON.parse(fs.readFileSync(path.join(root, "UNIVERSAL-CHAIN-REGISTRY.json"), "utf8"));
+const ibvm = registry.chains.find((chain) => chain.key === "ibvm");
+if (!ibvm || ibvm.chainId !== null || ibvm.requestedChainId !== 2107 || ibvm.tradingEnabled !== false) {
+  throw new Error("IBVM chain-ID conflict must remain fail-closed until owner confirmation.");
+}
+const numenAuditScript = fs.readFileSync(path.join(root, "scripts", "audit-numen-router-candidates.js"), "utf8");
+mustContain(numenAuditScript, "getCode", "read-only Numen router code audit");
+mustContain(numenAuditScript, "factoryMatchesExpected", "Numen router factory linkage check");
+mustContain(numenAuditScript, "No router is selected automatically", "no automatic router selection");
 
 console.log("Source audit checks passed.");

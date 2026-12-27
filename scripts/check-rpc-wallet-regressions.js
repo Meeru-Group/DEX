@@ -30,8 +30,11 @@ requireText(/async function executeSwap\(\)[\s\S]*?const readProvider = await ge
 requireText(/const tscReader = await getRpcProvider\("tsc"\);[\s\S]*?tokenMetaWithProvider\(token, tscReader\)/, "TSC swap token metadata is not read from TSC.");
 requireText(/function tscRouter\(signerOrProvider\)[\s\S]*?requires an explicit validated reader or signer/, "TSC router can still silently use an unvalidated implicit reader.");
 if (app.includes("function pickerProvider(network)")) errors.push("Legacy unvalidated pickerProvider bypass remains.");
-if (!config.includes("https://mainnet-rpc.tscscan.com") || !config.includes("https://330844.rpc.thirdweb.com")) {
-  errors.push("TSC primary/fallback RPC configuration is missing.");
+if (!config.includes("https://mainnet-rpc.tscscan.com")) {
+  errors.push("TSC primary RPC configuration is missing.");
+}
+if (config.includes("fallbackRpc:")) {
+  errors.push("Unverified TSC fallback RPC must not be used as an assumed endpoint.");
 }
 if (errors.length) {
   console.error("RPC/wallet regression checks FAILED");
